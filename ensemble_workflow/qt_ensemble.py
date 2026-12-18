@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build_regional  # noqa: E402
 import build_obs  # noqa: E402
+import qt_tune  # noqa: E402
 
 
 class SetupError(Exception):
@@ -746,7 +747,8 @@ def main(argv=None):
     i.add_argument('--name', required=True, help='short experiment name')
     i.add_argument('--dir', help='experiment folder (default: ./<name>)')
     for name, hlp in (('check', 'check settings'), ('submit', 'create and submit the ensemble'),
-                      ('status', 'show progress'), ('regional', 'build ready regional files')):
+                      ('status', 'show progress'), ('regional', 'build ready regional files'),
+                      ('tune', 'run QuadTune on the regional files')):
         s = sub.add_parser(name, help=hlp)
         s.add_argument('-c', '--config', required=True, help='experiment.yaml')
         if name == 'submit':
@@ -758,6 +760,13 @@ def main(argv=None):
         if name == 'regional':
             s.add_argument('--member', help="only this member (e.g. dflt, clubb_c8p), or 'obs'")
             s.add_argument('--force', action='store_true', help='rebuild existing files')
+        if name == 'tune':
+            s.add_argument('--no-plots', action='store_true', help='text output only')
+            s.add_argument('--port', type=int, help='web port for the plots (default 8010)')
+            s.add_argument('--config-only', action='store_true',
+                           help='only write the QuadTune config file')
+            s.add_argument('--rewrite-config', action='store_true',
+                           help='regenerate the QuadTune config even if edited by hand')
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'init':
@@ -772,6 +781,14 @@ def main(argv=None):
             do_status(exp)
         elif a.cmd == 'regional':
             do_regional(exp, a.member, a.force)
+        elif a.cmd == 'tune':
+            if a.config_only:
+                qt_tune.write_config(exp, rewrite=a.rewrite_config)
+            else:
+                qt_tune.run(exp, show='none' if a.no_plots else 'browser',
+                            rewrite_config=a.rewrite_config, port=a.port)
+    except KeyboardInterrupt:
+        print("\nStopped.")
     except (SetupError, FileNotFoundError, KeyError, ValueError) as e:
         sys.exit(f"error: {e.args[0] if e.args else e}")
 

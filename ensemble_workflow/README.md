@@ -58,6 +58,42 @@ The ensemble members are clones of it that reuse its executable.
    is printed if a metric's observations differ wildly from the model in
    size (units?) or pattern (sign or definition?).
 
+6. **Run QuadTune**, in a Jupyter notebook or from the command line.
+
+   *JupyterHub:* open `quadtune_ensemble.ipynb` with a kernel that has
+   QuadTune's packages (`quadtune/requirements.txt`; on Casper e.g. a conda env
+   with plotly and dash), set the path to `experiment.yaml` in the first cell,
+   and run the cells. The plots appear in the notebook, through JupyterHub's
+   proxy (also reachable in a separate browser tab).
+
+   *Command line:*
+
+       python qt_ensemble.py tune -c mytune/experiment.yaml              # text + plots
+       python qt_ensemble.py tune -c mytune/experiment.yaml --no-plots   # text only
+
+   The plots are then served at http://127.0.0.1:8010/ on the machine you're
+   on; from your own computer, tunnel to it first (the command prints how).
+
+   What to tune is set in a `tune:` section of `experiment.yaml` (or in the
+   notebook), e.g.
+
+       tune:
+         metrics: [SWCF, LWCF, PRECT]   # tuned toward observations (default these)
+         extra_metrics: [TMQ]           # shown, not tuned
+         params: [clubb_c8, cldfrc_dp1, micro_mg_dcs]   # default: all
+         regularization: 0.0
+         param_bounds: {clubb_c8: [4.0, 5.0]}
+
+   (all keys are listed at the top of `qt_tune.py`). This writes an ordinary
+   QuadTune config file, `mytune/tune/quadtune_config.py`, and runs QuadTune
+   with it. To change something the `tune:` section doesn't cover, edit that
+   file and delete its "Regenerated ..." line so that it is kept.
+   QuadTune's self-test of recovering a known parameter change is off by
+   default (`self_test: true` turns it on): with many parameters it often
+   fails because several parameter combinations fit about equally well.
+   Metrics whose names contain one another (SWCF and MSWCF) can't be used
+   together, because QuadTune matches metric names by substring.
+
 ## Choosing and adding metrics: `metrics.yaml`
 
 The variables in the regional files are defined in `metrics.yaml`, one entry
