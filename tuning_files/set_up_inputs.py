@@ -132,6 +132,20 @@ def setUpColAndRowVectors(metricsNames, metricsNorms,
            )
 
 
+def obsPressureLevelIndex(f_obs, pressure_hPa):
+    """
+    Index of the level nearest pressure_hPa in the 'plev' coordinate of an open
+    obs netcdf file. plev may be in Pa or hPa.
+    """
+    if 'plev' not in f_obs.variables:
+        sys.exit("Error: obs file stores a metric on multiple levels but has no plev coordinate.")
+    plev = np.asarray(f_obs['plev'][:], dtype=float)
+    units = getattr(f_obs['plev'], 'units', '').strip().lower()
+    if units == 'pa' or (units == '' and np.max(plev) > 2000.):
+        plev = plev / 100.
+    return int(np.argmin(np.abs(plev - pressure_hPa)))
+
+
 def setUp_x_ObsMetricValsDict(varPrefixes, suffix="", obsPathAndFilename=""):
     """
     This is intended for the case in which the metrics are tiles that cover the globe, not custom regions.
@@ -157,8 +171,11 @@ def setUp_x_ObsMetricValsDict(varPrefixes, suffix="", obsPathAndFilename=""):
                 varVal = varEntry[:].data[:][0]
                 #(See Issue #27) The line above might not work for CAM data and it might need to be replaced with: 
                 # varVal =np.mean(varEntry[:].data[:])
-                if varPrefix == 'O500':
-                    obsMetricValsDict[varName] = varVal[16]
+                if varPrefix == 'O500' and np.ndim(varVal) > 0:
+                    # Some obs files (e.g. made by draw_plots_hoz_2D.py) store O500 on
+                    # all pressure levels: select 500 hPa using the file's plev
+                    # coordinate. (A hard-coded index 16 selected 450 hPa.)
+                    obsMetricValsDict[varName] = varVal[obsPressureLevelIndex(f_obs, 500.)]
                 else:
                     obsMetricValsDict[varName] = varVal
                 #print((varName, varVal))
