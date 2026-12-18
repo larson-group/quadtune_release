@@ -31,6 +31,7 @@ Example:
 """
 
 import argparse
+import ast
 import os
 import re
 import sys
@@ -38,17 +39,100 @@ import time
 
 import numpy as np
 import netCDF4
+import yaml
 
-# Metrics written to the regional file, in the same order as draw_plots_hoz_2D.py
-METRICS = ['SWCF', 'MSWCF', 'LWCF', 'PRECT', 'O500', 'RESTOM', 'TMQ', 'PSL',
-           'CLDTOT', 'U10', 'LHFLX', 'SHFLX', 'FLNTC', 'FSNTC',
-           'TGCLDIWP', 'TGCLDLWP']
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_METRICS_FILE = os.path.join(HERE, 'metrics.yaml')
 
-# Raw history-file fields needed to compute METRICS (OMEGA: one level only)
-SURFACE_FIELDS = ['SWCF', 'LWCF', 'PRECC', 'PRECL', 'FSNT', 'FLNT', 'TMQ',
-                  'PSL', 'CLDTOT', 'U10', 'LHFLX', 'SHFLX', 'FLNTC', 'FSNTC',
-                  'TGCLDIWP', 'TGCLDLWP']
-OMEGA_LEVEL = 500.0  # hPa, nearest model level is used
+# Functions allowed in metric expressions
+FUNCTIONS = {'sqrt': np.sqrt, 'abs': np.abs, 'maximum': np.maximum,
+             'minimum': np.minimum, 'where': np.where}
+
+
+# --------------------------------------------------------------------------
+# Metric definitions (see metrics.yaml)
+# --------------------------------------------------------------------------
+class Metric:
+    """One regional-file metric: an expression of history-file fields."""
+
+    def __init__(self, name, expr, units='', long_name=''):
+        self.name, self.expr = name, str(expr)
+        self.units, self.long_name = units or '', long_name or ''
+        self.fields = []  # [(history variable, level in hPa or None, key in expression)]
+        try:
+            tree = ast.parse(self.expr, mode='eval')
+        except SyntaxError as e:
+            hint = ("; in metrics.yaml, put an expression containing a comma in quotes, "
+                    "e.g. expr: 'at(U, 200)'") if ',' not in self.expr else ''
+            raise ValueError(f"metric {name}: can't parse expr {self.expr!r} ({e.msg}){hint}")
+        fields = self.fields
+
+        class _Levels(ast.NodeTransformer):
+            """Replace at(FIELD, p) by a variable holding FIELD on the level nearest p hPa."""
+            def visit_Call(self, node):
+                if isinstance(node.func, ast.Name) and node.func.id == 'at':
+                    a = node.args
+                    if (len(a) != 2 or not isinstance(a[0], ast.Name)
+                            or not isinstance(a[1], ast.Constant)
+                            or not isinstance(a[1].value, (int, float))):
+                        raise ValueError(f"metric {name}: write at(FIELD, pressure_in_hPa)")
+                    var, lev = a[0].id, float(a[1].value)
+                    key = f"{var}__at{lev:g}"
+                    if (var, lev, key) not in fields:
+                        fields.append((var, lev, key))
+                    return ast.copy_location(ast.Name(id=key, ctx=ast.Load()), node)
+                self.generic_visit(node)
+                return node
+
+        tree = ast.fix_missing_locations(_Levels().visit(tree))
+        level_keys = {k for _, _, k in fields}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if not (isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS):
+                    raise ValueError(f"metric {name}: only these functions are allowed: "
+                                     f"at, {', '.join(FUNCTIONS)}")
+            elif isinstance(node, (ast.Attribute, ast.Subscript, ast.Lambda)):
+                raise ValueError(f"metric {name}: expression {self.expr!r} is too complex")
+            elif (isinstance(node, ast.Name) and node.id not in FUNCTIONS
+                  and node.id not in level_keys and (node.id, None, node.id) not in fields):
+                fields.append((node.id, None, node.id))
+        if not fields:
+            raise ValueError(f"metric {name}: expression uses no history fields")
+        self._code = compile(tree, f'<metric {name}>', 'eval')
+
+    def evaluate(self, fields32):
+        ns = dict(FUNCTIONS)
+        ns.update({k: fields32[k] for _, _, k in self.fields})
+        return np.asarray(eval(self._code, {'__builtins__': {}}, ns))
+
+
+def load_metrics(path=None, names=None):
+    """Metrics from a metrics.yaml file: all of them, or the listed names in that order."""
+    path = path or DEFAULT_METRICS_FILE
+    with open(path) as f:
+        table = yaml.safe_load(f) or {}
+    names = list(table) if names is None else list(names)
+    unknown = [n for n in names if n not in table]
+    if unknown:
+        raise ValueError(f"metrics not defined in {path}: {', '.join(unknown)}")
+    out = []
+    for n in names:
+        e = table[n] if isinstance(table[n], dict) else {'expr': table[n]}
+        if 'expr' not in e:
+            raise ValueError(f"{path}: metric {n} has no expr")
+        out.append(Metric(n, e['expr'], e.get('units'), e.get('long_name')))
+    return out
+
+
+def needed_fields(metrics):
+    """Unique (history variable, level, key) triples needed by the metrics."""
+    out = []
+    for m in metrics:
+        for fld in m.fields:
+            if fld not in out:
+                out.append(fld)
+    return out
+
 
 # Named regions from CLUBB_PROF_20241229.py: name: (LatS, LatN, LonW, LonE)
 NAMED_REGIONS = {
@@ -92,19 +176,28 @@ def season_files(hist_dir, case, start_year, nyears, comp='cam', stream='h0a'):
     return files
 
 
-def _read_fields(path, lev_idx=None):
-    """Read the surface fields (and OMEGA at one level) from one file as float64."""
+def _read_fields(path, fields, lev_idx):
+    """Read the needed fields from one file as float64. lev_idx caches level indices."""
     with netCDF4.Dataset(path) as f:
         f.set_auto_mask(False)
         out = {}
-        for name in SURFACE_FIELDS:
-            if name not in f.variables:
-                raise KeyError(f"{name} not found in {path}")
-            out[name] = np.asarray(f.variables[name][0, :], dtype=np.float64)
-        if lev_idx is None:
-            lev_idx = int(np.abs(f.variables['lev'][:] - OMEGA_LEVEL).argmin())
-        out['OMEGA500'] = np.asarray(f.variables['OMEGA'][0, lev_idx, :], dtype=np.float64)
-    return out, lev_idx
+        for var, lev, key in fields:
+            if var not in f.variables:
+                raise KeyError(f"{var} is not in {path}: add it to the history output "
+                               f"(fincl1 in user_nl_cam) or drop the metrics that use it")
+            v = f.variables[var]
+            if lev is None:
+                if v.dimensions[-1] != 'ncol' or len(v.dimensions) != 2:
+                    raise ValueError(f"{var} has dimensions {v.dimensions}; a metric needs a "
+                                     f"(time, ncol) field, or at({var}, p) for one level")
+                out[key] = np.asarray(v[0, :], dtype=np.float64)
+            else:
+                if len(v.dimensions) != 3 or v.dimensions[1] != 'lev':
+                    raise ValueError(f"at({var}, ...): {var} has no 'lev' dimension")
+                if lev not in lev_idx:
+                    lev_idx[lev] = int(np.abs(f.variables['lev'][:] - lev).argmin())
+                out[key] = np.asarray(v[0, lev_idx[lev], :], dtype=np.float64)
+    return out
 
 
 def _read_grid(path):
@@ -119,8 +212,8 @@ def _read_grid(path):
                 np.asarray(f.variables['area'][:], dtype=np.float64))
 
 
-def climatology_from_monthly(hist_dir, case, start_year, nyears, comp='cam', stream='h0a',
-                             verbose=True):
+def climatology_from_monthly(hist_dir, case, start_year, nyears, fields, comp='cam',
+                             stream='h0a', verbose=True):
     """ANN climatology (mean of the four seasonal means) of the needed fields."""
     files = season_files(hist_dir, case, start_year, nyears, comp, stream)
     missing = [p for lst in files.values() for p in lst if not os.path.exists(p)]
@@ -132,17 +225,17 @@ def climatology_from_monthly(hist_dir, case, start_year, nyears, comp='cam', str
               f"{start_year + nyears:04d}-02, because DJF uses Jan/Feb of the following year.)")
 
     lat, lon, area = _read_grid(files['MAM'][0])
-    lev_idx = None
+    lev_idx = {}
     seasonal = []
     for season, lst in files.items():
         acc = None
         for path in lst:
-            fields, lev_idx = _read_fields(path, lev_idx)
+            values = _read_fields(path, fields, lev_idx)
             if acc is None:
-                acc = fields
+                acc = values
             else:
                 for k in acc:
-                    acc[k] += fields[k]
+                    acc[k] += values[k]
         seasonal.append({k: v / len(lst) for k, v in acc.items()})
         if verbose:
             print(f"  {season}: averaged {len(lst)} files", flush=True)
@@ -150,30 +243,24 @@ def climatology_from_monthly(hist_dir, case, start_year, nyears, comp='cam', str
     return ann, lat, lon, area
 
 
-def climatology_from_file(path):
+def climatology_from_file(path, fields):
     """Read the needed fields from an existing ANN climo file (e.g. made by NCO)."""
     lat, lon, area = _read_grid(path)
-    fields, _ = _read_fields(path)
-    return fields, lat, lon, area
+    return _read_fields(path, fields, {}), lat, lon, area
 
 
-def derive_metrics(fields):
-    """Compute the METRICS fields from raw fields. Arithmetic follows draw_plots_hoz_2D.py
-    (done in float32 there because the history fields are float32)."""
+def derive_metrics(fields, metrics):
+    """{metric name: field on the grid}. The climatology is rounded to float32 first and the
+    expressions are evaluated in float32, as in draw_plots_hoz_2D.py."""
     f32 = {k: v.astype(np.float32) for k, v in fields.items()}
-    m = {}
-    for name in METRICS:
-        if name == 'PRECT':
-            m[name] = (f32['PRECC'] + f32['PRECL']) * 24 * 3600 * 1000  # mm/day
-        elif name == 'RESTOM':
-            m[name] = f32['FSNT'] - f32['FLNT']
-        elif name == 'MSWCF':
-            m[name] = f32['SWCF'] * (-1)
-        elif name == 'O500':
-            m[name] = f32['OMEGA500']
-        else:
-            m[name] = f32[name]
-    return m
+    ncol = len(next(iter(f32.values())))
+    out = {}
+    for m in metrics:
+        val = m.evaluate(f32)
+        if val.shape != (ncol,):
+            raise ValueError(f"metric {m.name} evaluates to shape {val.shape}, expected ({ncol},)")
+        out[m.name] = val
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -210,8 +297,8 @@ def regional_values(metrics, lat, lon, area, box_size):
             raise ValueError(f"Region {label} contains no grid columns.")
 
     out = {}
-    for iv, name in enumerate(METRICS):
-        field = metrics[name].astype(np.float64)
+    for iv, (name, values) in enumerate(metrics.items()):
+        field = values.astype(np.float64)
         fa = field * area
         out[f"{name}_GLB"] = np.sum(fa) / total_area
         for reg, mask in regions.items():
@@ -259,14 +346,24 @@ def parameter_values(atm_in, params):
 # --------------------------------------------------------------------------
 # Output
 # --------------------------------------------------------------------------
-def write_regional_file(path, values, params, source=''):
+def write_regional_file(path, values, params, source='', metrics=()):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    attrs = {}  # variable name -> metric, for units and long_name
+    for m in metrics:
+        for suffix in ['GLB'] + list(NAMED_REGIONS):
+            attrs[f"{m.name}_{suffix}"] = m
     tmp = path + '.tmp'
     with netCDF4.Dataset(tmp, 'w') as f:
         f.createDimension('col', 1)
         for name, val in list(values.items()) + list(params.items()):
             v = f.createVariable(name, 'f4', ('col',))
             v[0] = val
+            m = attrs.get(name) or attrs.get(re.sub(r'_\d+_\d+$', '_GLB', name))
+            if m is not None and not name.startswith(('weights_', 'numb_')):
+                if m.units:
+                    v.units = m.units
+                if m.long_name:
+                    v.long_name = m.long_name
         f.title = 'QuadTune regional file'
         f.source = source
         f.history = f"{time.ctime()}: created by build_regional.py"
@@ -275,24 +372,28 @@ def write_regional_file(path, values, params, source=''):
 
 def build_regional_file(case, outfile, atm_in, params, box_size=20,
                         hist_dir=None, start_year=None, nyears=None,
-                        climo_file=None, comp='cam', stream='h0a', verbose=True):
+                        climo_file=None, comp='cam', stream='h0a', verbose=True,
+                        metrics=None):
+    """metrics: list of Metric (default: everything in metrics.yaml)."""
     t0 = time.time()
+    metrics = load_metrics() if metrics is None else metrics
+    fields_needed = needed_fields(metrics)
     if climo_file:
         if verbose:
             print(f"{case}: reading climatology {climo_file}", flush=True)
-        fields, lat, lon, area = climatology_from_file(climo_file)
+        fields, lat, lon, area = climatology_from_file(climo_file, fields_needed)
         source = climo_file
     else:
         if verbose:
             print(f"{case}: computing ANN climatology from {hist_dir} "
                   f"(start {start_year}, {nyears} years)", flush=True)
         fields, lat, lon, area = climatology_from_monthly(
-            hist_dir, case, start_year, nyears, comp, stream, verbose)
+            hist_dir, case, start_year, nyears, fields_needed, comp, stream, verbose)
         source = f"{hist_dir} years {start_year}-{start_year + nyears - 1}"
 
-    values = regional_values(derive_metrics(fields), lat, lon, area, box_size)
+    values = regional_values(derive_metrics(fields, metrics), lat, lon, area, box_size)
     pvals = parameter_values(atm_in, params)
-    write_regional_file(outfile, values, pvals, source)
+    write_regional_file(outfile, values, pvals, source, metrics)
     if verbose:
         print(f"{case}: wrote {outfile} ({len(values) + len(pvals)} variables, "
               f"{time.time() - t0:.0f} s)", flush=True)
@@ -321,6 +422,8 @@ def main(argv=None):
     p.add_argument('--box-size', type=float, default=20.0, help='box size in degrees (default 20)')
     p.add_argument('--outdir', default='.', help='output directory')
     p.add_argument('--outfile', help='output file (overrides --outdir)')
+    p.add_argument('--metrics-file', help=f'metric definitions (default {DEFAULT_METRICS_FILE})')
+    p.add_argument('--metrics', nargs='+', help='metrics to include (default: all in the file)')
     a = p.parse_args(argv)
 
     if a.hist_dir and (a.start_year is None or a.nyears is None):
@@ -331,11 +434,12 @@ def main(argv=None):
 
     outfile = a.outfile or default_outfile(a.outdir, a.case, box)
     try:
+        metrics = load_metrics(a.metrics_file, a.metrics)
         build_regional_file(a.case, outfile, a.atm_in, a.params, box,
                             a.hist_dir, a.start_year, a.nyears, a.climo_file,
-                            a.comp, a.stream)
+                            a.comp, a.stream, metrics=metrics)
     except (FileNotFoundError, KeyError, ValueError) as e:
-        sys.exit(f"error: {e}")
+        sys.exit(f"error: {e.args[0] if e.args else e}")
 
 
 if __name__ == '__main__':

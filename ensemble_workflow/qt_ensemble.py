@@ -32,6 +32,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+import netCDF4
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -195,6 +196,11 @@ class Experiment:
         self.log_dir = os.path.join(self.dir, 'logs')
         self.regional_queue = c.get('regional_queue', 'develop')
         self.project = c.get('project') or self.default.get('PROJECT')
+        # Metrics in the regional files: a list of names from the metrics file
+        # (default: all), and optionally your own metrics file
+        mf = c.get('metrics_file')
+        self.metrics_file = os.path.join(self.dir, os.path.expanduser(mf)) if mf else None
+        self.metrics = build_regional.load_metrics(self.metrics_file, c.get('metrics'))
         self.history_root = c.get('history_root')
         # Run length of the ensemble members (default: same as the default case)
         self.run_length = {k.upper(): c[k] for k in ('stop_option', 'stop_n', 'resubmit')
@@ -334,6 +340,29 @@ def do_check(exp, quiet=False):
     for t in exp.tied:
         if t not in exp.params:
             errors.append(f"tied_params: {t} is not one of the tuned params")
+
+    # Metrics and the history fields they need
+    say(f"\nMetrics ({len(exp.metrics)}): {' '.join(m.name for m in exp.metrics)}")
+    sample = sample_history_file(exp, d)
+    if sample is None:
+        warnings.append("the default case has no monthly history output yet, so the metrics' "
+                        "fields can't be checked against it")
+    else:
+        try:
+            with netCDF4.Dataset(sample) as f:
+                for var, lev, _ in build_regional.needed_fields(exp.metrics):
+                    users = [m.name for m in exp.metrics if any(x[0] == var for x in m.fields)]
+                    if var not in f.variables:
+                        errors.append(f"{var} (needed by {', '.join(users)}) is not in the history "
+                                      f"output; add it to fincl1 in user_nl_cam, or drop those metrics")
+                    elif lev is not None and 'lev' not in f.variables[var].dimensions:
+                        errors.append(f"at({var}, {lev:g}) used by {', '.join(users)}, but {var} "
+                                      f"has no vertical levels")
+                    elif lev is None and len(f.variables[var].dimensions) != 2:
+                        errors.append(f"{var} (needed by {', '.join(users)}) is 3-D; use at({var}, p)")
+            say(f"  fields checked against {sample}")
+        except OSError as e:
+            warnings.append(f"couldn't read {sample}: {e}")
 
     # Existing members
     existing = [label for label, root, p, _ in exp.members()[1:] if os.path.exists(root)]
@@ -503,22 +532,38 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
 # ==========================================================================
 # status / regional
 # ==========================================================================
+def sample_history_file(exp, case):
+    """One monthly CAM history file of the case (archive or run directory), or None."""
+    for d in (exp.hist_dir(case), case.get('RUNDIR') or ''):
+        for stream in ('h0a', 'h0'):
+            found = sorted(glob.glob(os.path.join(d, f"{case.name}.cam.{stream}.*-*.nc")))
+            found = [p for p in found if re.search(r'\.\d{4}-\d\d\.nc$', p)]
+            if found:
+                return found[0]
+    return None
+
+
 def history_progress(exp, case):
-    """(files present, files needed, stream) for the averaging period."""
-    hist = exp.hist_dir(case)
+    """Monthly files of the averaging period: (number archived, number still in the run
+    directory, number needed, stream)."""
+    hist, rundir = exp.hist_dir(case), case.get('RUNDIR') or ''
     stream = 'h0a'
-    if not glob.glob(os.path.join(hist, f"{case.name}.cam.h0a.*")) and \
-            glob.glob(os.path.join(hist, f"{case.name}.cam.h0.*")):
+    sample = sample_history_file(exp, case)
+    if sample and '.cam.h0.' in sample:
         stream = 'h0'
-    files = build_regional.season_files(hist, case.name, exp.start_year, exp.nyears, 'cam', stream)
-    allf = [p for lst in files.values() for p in lst]
-    return sum(os.path.exists(p) for p in allf), len(allf), stream
+    files = build_regional.season_files('', case.name, exp.start_year, exp.nyears, 'cam', stream)
+    names = [p for lst in files.values() for p in lst]
+    archived = sum(os.path.exists(os.path.join(hist, n)) for n in names)
+    in_run = sum(os.path.exists(os.path.join(rundir, n)) and not os.path.exists(os.path.join(hist, n))
+                 for n in names) if rundir and rundir != hist else 0
+    return archived, in_run, len(names), stream
 
 
 def do_status(exp):
     print(f"Experiment {exp.name}: {len(exp.params)} parameters, "
           f"years {exp.start_year}-{exp.start_year + exp.nyears - 1}\n")
     print(f"  {'member':34s} {'case status':28s} {'history files':>13s}  regional file")
+    print(f"  {'':34s} {'':28s} {'(monthly)':>13s}")
     counts = {'done': 0}
     for label, root, p, v in exp.members():
         if not os.path.exists(root):
@@ -529,10 +574,11 @@ def do_status(exp):
         except SetupError:
             print(f"  {label:34s} {'(not a valid case)':28s}")
             continue
-        have, need, _ = history_progress(exp, case)
+        archived, in_run, need, _ = history_progress(exp, case)
+        files = f"{archived + in_run}/{need}" + (" (run dir)" if in_run else "")
         reg = os.path.exists(exp.regional_file(label))
         counts['done'] += reg
-        print(f"  {label:34s} {case.last_status()[:28]:28s} {f'{have}/{need}':>13s}  "
+        print(f"  {label:34s} {case.last_status()[:28]:28s} {files:>13s}  "
               f"{'yes' if reg else '-'}")
     total = len(exp.members())
     print(f"\n{counts['done']} of {total} regional files built ({exp.regional_dir}).")
@@ -556,9 +602,13 @@ def do_regional(exp, member=None, force=False):
             waiting += 1
             continue
         case = Case(root)
-        have, need, stream = history_progress(exp, case)
-        if have < need:
-            print(f"{label}: waiting for output ({have}/{need} monthly files)")
+        archived, in_run, need, stream = history_progress(exp, case)
+        if archived == need:
+            hist_dir = exp.hist_dir(case)
+        elif in_run == need:
+            hist_dir = case.get('RUNDIR')  # run finished but not archived (yet)
+        else:
+            print(f"{label}: waiting for output ({archived + in_run}/{need} monthly files)")
             waiting += 1
             continue
         atm_in = case.atm_in(prefer='run')
@@ -567,8 +617,8 @@ def do_regional(exp, member=None, force=False):
             if dv != float(v):
                 sys.exit(f"{label}: {atm_in} has {p} = {dv}, expected {v}. Stopping.")
         build_regional.build_regional_file(
-            case.name, out, atm_in, params, exp.box_size, hist_dir=exp.hist_dir(case),
-            start_year=exp.start_year, nyears=exp.nyears, stream=stream)
+            case.name, out, atm_in, params, exp.box_size, hist_dir=hist_dir,
+            start_year=exp.start_year, nyears=exp.nyears, stream=stream, metrics=exp.metrics)
         built += 1
     print(f"\nBuilt {built} regional file(s); {waiting} member(s) not ready yet.")
 
@@ -613,6 +663,11 @@ nyears: {nyears}
 
 # Wall-clock limit of each member's run job (default: same as the default case)
 # wallclock: '06:00:00'
+
+# Metrics written to the regional files (default: all in ensemble_workflow/metrics.yaml).
+# To add your own, copy metrics.yaml next to this file, edit it, and set metrics_file.
+# metrics: [SWCF, LWCF, PRECT, TMQ, RESTOM]
+# metrics_file: my_metrics.yaml
 
 # Region size in degrees (20 or 30)
 box_size: 20
@@ -688,8 +743,8 @@ def main(argv=None):
             do_status(exp)
         elif a.cmd == 'regional':
             do_regional(exp, a.member, a.force)
-    except (SetupError, FileNotFoundError, KeyError) as e:
-        sys.exit(f"error: {e}")
+    except (SetupError, FileNotFoundError, KeyError, ValueError) as e:
+        sys.exit(f"error: {e.args[0] if e.args else e}")
 
 
 if __name__ == '__main__':

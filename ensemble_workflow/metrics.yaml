@@ -1,0 +1,81 @@
+# Metrics written to QuadTune regional files.
+#
+# Each metric is an expression of fields in CAM's monthly history files
+# (the h0/h0a stream). To add a metric, add an entry here; the field(s) it
+# uses must be in the history output (add them to fincl1 in user_nl_cam if not).
+#
+#   expr       expression of history-file field names, evaluated per grid column
+#              on the annual climatology. at(FIELD, p) takes FIELD on the model
+#              level nearest p hPa. Functions: sqrt, abs, maximum, minimum, where.
+#   units      units of the result (recorded in the regional file)
+#   long_name  description (recorded in the regional file)
+#
+# In the one-line form, quote expressions that contain a comma:
+#   U200: {expr: 'at(U, 200)', units: m/s}
+#
+# Arithmetic is done in single precision, as in the original regional-file code.
+
+SWCF:
+  expr: SWCF
+  units: W/m2
+  long_name: Shortwave cloud forcing
+MSWCF:
+  expr: SWCF * (-1)
+  units: W/m2
+  long_name: Minus shortwave cloud forcing
+LWCF:
+  expr: LWCF
+  units: W/m2
+  long_name: Longwave cloud forcing
+PRECT:
+  expr: (PRECC + PRECL) * 24 * 3600 * 1000
+  units: mm/day
+  long_name: Total precipitation rate
+O500:
+  expr: at(OMEGA, 500)
+  units: Pa/s
+  long_name: Vertical pressure velocity at 500 hPa
+RESTOM:
+  expr: FSNT - FLNT
+  units: W/m2
+  long_name: Net radiative flux at top of model
+TMQ:
+  expr: TMQ
+  units: kg/m2
+  long_name: Total precipitable water
+PSL:
+  expr: PSL
+  units: Pa
+  long_name: Sea level pressure
+CLDTOT:
+  expr: CLDTOT
+  units: fraction
+  long_name: Total cloud fraction
+U10:
+  expr: U10
+  units: m/s
+  long_name: 10-m wind speed
+LHFLX:
+  expr: LHFLX
+  units: W/m2
+  long_name: Surface latent heat flux
+SHFLX:
+  expr: SHFLX
+  units: W/m2
+  long_name: Surface sensible heat flux
+FLNTC:
+  expr: FLNTC
+  units: W/m2
+  long_name: Clear-sky net longwave flux at top of model
+FSNTC:
+  expr: FSNTC
+  units: W/m2
+  long_name: Clear-sky net shortwave flux at top of model
+TGCLDIWP:
+  expr: TGCLDIWP
+  units: kg/m2
+  long_name: Total grid-box cloud ice water path
+TGCLDLWP:
+  expr: TGCLDLWP
+  units: kg/m2
+  long_name: Total grid-box cloud liquid water path

@@ -54,6 +54,24 @@ The ensemble members are clones of it that reuse its executable.
    Regional files go to `mytune/regional_files/`, named
    `<box><name>_<member>_Regional.nc` (member = `dflt`, `<param>m`, `<param>p`).
 
+## Choosing and adding metrics: `metrics.yaml`
+
+The variables in the regional files are defined in `metrics.yaml`, one entry
+per metric, as an expression of CAM history-file fields:
+
+    PRECT:
+      expr: (PRECC + PRECL) * 24 * 3600 * 1000
+      units: mm/day
+    U200:
+      expr: at(U, 200)          # U on the model level nearest 200 hPa
+      units: m/s
+
+To add a metric, add an entry (its fields must be in the monthly history
+output; add them to `fincl1` if needed). In `experiment.yaml`, `metrics:`
+selects which metrics to write (default: all), and `metrics_file:` points to
+your own copy of the table. `qt_ensemble.py check` verifies that every field
+exists in the default case's history files before anything is submitted.
+
 Notes:
 - If the default case was extended with `CONTINUE_RUN`, its STOP_N only
   describes its last segment: set `stop_option`/`stop_n` in `experiment.yaml`.
