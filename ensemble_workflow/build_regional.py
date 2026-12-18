@@ -55,9 +55,10 @@ FUNCTIONS = {'sqrt': np.sqrt, 'abs': np.abs, 'maximum': np.maximum,
 class Metric:
     """One regional-file metric: an expression of history-file fields."""
 
-    def __init__(self, name, expr, units='', long_name=''):
+    def __init__(self, name, expr, units='', long_name='', obs=None):
         self.name, self.expr = name, str(expr)
         self.units, self.long_name = units or '', long_name or ''
+        self.obs = obs  # observation source (dict from metrics.yaml), or None
         self.fields = []  # [(history variable, level in hPa or None, key in expression)]
         try:
             tree = ast.parse(self.expr, mode='eval')
@@ -111,6 +112,8 @@ def load_metrics(path=None, names=None):
     path = path or DEFAULT_METRICS_FILE
     with open(path) as f:
         table = yaml.safe_load(f) or {}
+    obs_dirs = table.pop('_obs_dirs', None) or {}
+    table = {k: v for k, v in table.items() if not str(k).startswith('_')}
     names = list(table) if names is None else list(names)
     unknown = [n for n in names if n not in table]
     if unknown:
@@ -120,8 +123,22 @@ def load_metrics(path=None, names=None):
         e = table[n] if isinstance(table[n], dict) else {'expr': table[n]}
         if 'expr' not in e:
             raise ValueError(f"{path}: metric {n} has no expr")
-        out.append(Metric(n, e['expr'], e.get('units'), e.get('long_name')))
+        obs = e.get('obs')
+        if obs is not None:
+            if not isinstance(obs, dict) or 'file' not in obs or 'expr' not in obs:
+                raise ValueError(f"{path}: obs for {n} needs at least 'file' and 'expr'")
+            obs = dict(obs)
+            obs['file'] = _expand_obs_path(obs['file'], obs_dirs)
+        out.append(Metric(n, e['expr'], e.get('units'), e.get('long_name'), obs))
     return out
+
+
+def _expand_obs_path(path, obs_dirs):
+    """Expand $NAME from the _obs_dirs table (or the environment) and ~."""
+    path = re.sub(r'\$\{?(\w+)\}?',
+                  lambda m: str(obs_dirs.get(m.group(1), os.environ.get(m.group(1), m.group(0)))),
+                  str(path))
+    return os.path.expanduser(path)
 
 
 def needed_fields(metrics):

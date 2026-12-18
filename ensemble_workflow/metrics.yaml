@@ -14,68 +14,143 @@
 #   U200: {expr: 'at(U, 200)', units: m/s}
 #
 # Arithmetic is done in single precision, as in the original regional-file code.
+#
+# obs (optional) says where build_obs.py gets the observed value of the metric,
+# for QuadTune's obs file (e.g. 20_OBS.nc). A metric without obs can still be
+# written to the model regional files, but QuadTune cannot tune toward it.
+#   file     netCDF file on a regular lat/lon grid; $NAME is taken from _obs_dirs
+#   expr     expression of the file's variables, converted to the metric's units
+#   time     mean (default): average all time entries (e.g. 12 monthly climos);
+#            first: use the first one (annual files padded with empty months)
+#   dataset  description (recorded in the obs file)
+# Grid cells with missing data are left out of the box averages.
+
+_obs_dirs:
+  ADF_OBS: /glade/campaign/cgd/amp/amwg/ADF_obs
+  E3SM_OBS: /glade/work/stepheba/web.lcrc.anl.gov/public/e3sm/diagnostic_output/ac.zguo/climatology
 
 SWCF:
   expr: SWCF
   units: W/m2
   long_name: Shortwave cloud forcing
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: toa_cre_sw_mon
 MSWCF:
   expr: SWCF * (-1)
   units: W/m2
   long_name: Minus shortwave cloud forcing
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: toa_cre_sw_mon * (-1)
 LWCF:
   expr: LWCF
   units: W/m2
   long_name: Longwave cloud forcing
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: toa_cre_lw_mon
 PRECT:
   expr: (PRECC + PRECL) * 24 * 3600 * 1000
   units: mm/day
   long_name: Total precipitation rate
+  obs:
+    dataset: GPCP v2.3 (1983-2025)
+    file: $ADF_OBS/PRECT_GPCP_v2.3_monthly_climo_198301-202512.nc
+    expr: PRECT
 O500:
   expr: at(OMEGA, 500)
   units: Pa/s
   long_name: Vertical pressure velocity at 500 hPa
+  obs:
+    dataset: ERA5 (1979-2021)
+    file: $ADF_OBS/OMEGA_ERA5_monthly_climo_1degree_197901-202112.nc
+    expr: 'at(OMEGA, 500)'
 RESTOM:
   expr: FSNT - FLNT
   units: W/m2
   long_name: Net radiative flux at top of model
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: toa_net_all_mon
 TMQ:
   expr: TMQ
   units: kg/m2
   long_name: Total precipitable water
+  obs:
+    dataset: ERA-Interim (1979-2016)
+    file: $E3SM_OBS/ERA-Interim/ERA-Interim_ANN_197901_201612_climo.nc
+    expr: prw
 PSL:
   expr: PSL
   units: Pa
   long_name: Sea level pressure
+  obs:
+    dataset: ERA5 (1979-2021)
+    file: $ADF_OBS/PSL_ERA5_monthly_climo_1degree_197901-202112.nc
+    expr: PSL * 100
 CLDTOT:
   expr: CLDTOT
   units: fraction
   long_name: Total cloud fraction
+  obs:
+    dataset: CALIPSO-GOCCP 3.1.2 (2006-2020)
+    file: $ADF_OBS/CALIPSO_GOCCP_3.1.2_climo_200606-202012.nc
+    expr: CLDTOT_CAL * 0.01
 U10:
   expr: U10
   units: m/s
   long_name: 10-m wind speed
+  # no obs yet: no global observed 10-m wind speed is available (see README)
 LHFLX:
   expr: LHFLX
   units: W/m2
   long_name: Surface latent heat flux
+  obs:
+    dataset: ERA-Interim (1979-2016)
+    file: $E3SM_OBS/ERA-Interim/ERA-Interim_ANN_197901_201612_climo.nc
+    expr: hfls
 SHFLX:
   expr: SHFLX
   units: W/m2
   long_name: Surface sensible heat flux
+  obs:
+    dataset: ERA-Interim (1979-2016)
+    file: $E3SM_OBS/ERA-Interim/ERA-Interim_ANN_197901_201612_climo.nc
+    expr: hfss
 FLNTC:
   expr: FLNTC
   units: W/m2
   long_name: Clear-sky net longwave flux at top of model
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: toa_lw_clr_t_mon
 FSNTC:
   expr: FSNTC
   units: W/m2
   long_name: Clear-sky net shortwave flux at top of model
+  obs:
+    dataset: CERES-EBAF Ed4.1 (2001-2020)
+    file: $ADF_OBS/CERES_EBAF_Ed4.1_2001-2020.nc
+    expr: solar_mon - toa_sw_clr_t_mon
 TGCLDIWP:
   expr: TGCLDIWP
   units: kg/m2
   long_name: Total grid-box cloud ice water path
+  obs:
+    dataset: ERA5 (1979-2021)
+    file: $ADF_OBS/TGCLDIWP_ERA5_monthly_climo_1degree_197901-202112.nc
+    expr: TGCLDIWP
 TGCLDLWP:
   expr: TGCLDLWP
   units: kg/m2
   long_name: Total grid-box cloud liquid water path
+  obs:
+    dataset: ERA5 (1979-2021)
+    file: $ADF_OBS/TGCLDLWP_ERA5_monthly_climo_1degree_197901-202112.nc
+    expr: TGCLDLWP

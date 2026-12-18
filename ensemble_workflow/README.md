@@ -53,6 +53,10 @@ The ensemble members are clones of it that reuse its executable.
 
    Regional files go to `mytune/regional_files/`, named
    `<box><name>_<member>_Regional.nc` (member = `dflt`, `<param>m`, `<param>p`).
+   The observations file QuadTune compares against, `<box>_OBS.nc`, is made
+   there too (see below), and checked against the default run: a warning
+   is printed if a metric's observations differ wildly from the model in
+   size (units?) or pattern (sign or definition?).
 
 ## Choosing and adding metrics: `metrics.yaml`
 
@@ -71,6 +75,42 @@ output; add them to `fincl1` if needed). In `experiment.yaml`, `metrics:`
 selects which metrics to write (default: all), and `metrics_file:` points to
 your own copy of the table. `qt_ensemble.py check` verifies that every field
 exists in the default case's history files before anything is submitted.
+
+### Observations
+
+Each metric can name the observations QuadTune should tune it toward:
+
+    PRECT:
+      expr: (PRECC + PRECL) * 24 * 3600 * 1000
+      units: mm/day
+      obs:
+        dataset: GPCP v2.3 (1983-2025)
+        file: $ADF_OBS/PRECT_GPCP_v2.3_monthly_climo_198301-202512.nc
+        expr: PRECT            # converted to the metric's units
+
+`build_obs.py` (run by `qt_ensemble.py regional`, or on its own:
+`python build_obs.py --box-size 20 --outfile 20_OBS.nc`) averages these
+into the same boxes and regions as the model, with the same rule for cells on
+box edges (each cell counts once). Cells with missing data are left out. Obs files must be on a regular
+lat/lon grid; monthly climatologies are averaged with equal month weights,
+like the model's annual mean.
+
+Current sources (most from the ADF obs collection, `/glade/campaign/cgd/amp/amwg/ADF_obs`):
+CERES-EBAF Ed4.1 for SWCF, MSWCF, LWCF, RESTOM, FLNTC, FSNTC; GPCP v2.3 for
+PRECT; ERA5 for O500, PSL, TGCLDLWP, TGCLDIWP; CALIPSO-GOCCP for CLDTOT;
+ERA-Interim for TMQ, LHFLX, SHFLX (from the E3SM diagnostics obs collection,
+since the ADF ERA-Interim file has no SHFLX). U10 has no observations yet:
+no global observed 10-m wind speed is available (ERA-Interim and ERA5 files
+only have its eastward component; CCMP and OAFlux cover the oceans only).
+`qt_ensemble.py check` warns about metrics without observations.
+
+The averaging was checked against the earlier `20_OBS.nc` made by the CLUBB
+diagnostics package: with its conventions (cells on box edges counted in
+both boxes, pi = 3.1415) the box values for SWCF, LWCF, FLNTC, LHFLX, SHFLX,
+TMQ and PSL are reproduced to float32 precision. That file had errors that
+the new one fixes: no PRECT box values, MSWCF with the wrong sign, cloud
+fractions in percent with fill values in the averages, U10 as the eastward
+wind component, and O500 on all levels (QuadTune then read 450 hPa).
 
 Notes:
 - If the default case was extended with `CONTINUE_RUN`, its STOP_N only

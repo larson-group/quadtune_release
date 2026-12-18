@@ -38,6 +38,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build_regional  # noqa: E402
+import build_obs  # noqa: E402
 
 
 class SetupError(Exception):
@@ -230,6 +231,9 @@ class Experiment:
     def regional_file(self, label):
         return os.path.join(self.regional_dir, f"{self.box_size:g}{self.name}_{label}_Regional.nc")
 
+    def obs_file(self):
+        return os.path.join(self.regional_dir, f"{self.box_size:g}_OBS.nc")
+
     def changes_for(self, param, value):
         """All namelist settings a member changes: the parameter plus tied parameters."""
         ch = {param: value}
@@ -343,6 +347,13 @@ def do_check(exp, quiet=False):
 
     # Metrics and the history fields they need
     say(f"\nMetrics ({len(exp.metrics)}): {' '.join(m.name for m in exp.metrics)}")
+    no_obs = [m.name for m in exp.metrics if not m.obs]
+    if no_obs:
+        warnings.append(f"no observations defined for {', '.join(no_obs)}: QuadTune can't "
+                        f"tune toward them (add an obs entry in the metrics file, or drop them)")
+    for m in exp.metrics:
+        if m.obs and not os.path.exists(m.obs['file']):
+            errors.append(f"{m.name}: obs file {m.obs['file']} not found")
     sample = sample_history_file(exp, d)
     if sample is None:
         warnings.append("the default case has no monthly history output yet, so the metrics' "
@@ -621,6 +632,24 @@ def do_regional(exp, member=None, force=False):
             start_year=exp.start_year, nyears=exp.nyears, stream=stream, metrics=exp.metrics)
         built += 1
     print(f"\nBuilt {built} regional file(s); {waiting} member(s) not ready yet.")
+    if member in (None, 'obs'):
+        build_obs_file(exp, force)
+
+
+def build_obs_file(exp, force=False):
+    """The observations file QuadTune compares against, from the metrics' obs entries."""
+    out = exp.obs_file()
+    if os.path.exists(out) and not force:
+        return
+    print(f"\nObservations file {out}:")
+    build_obs.build_obs_file(out, exp.metrics, exp.box_size)
+    dflt = exp.regional_file('dflt')
+    if os.path.exists(dflt):
+        warns = build_obs.compare_with_model(out, dflt, exp.metrics)
+        for w in warns:
+            print(f"WARNING: {w}")
+        if not warns:
+            print("Observations and the default run agree in size and pattern for every metric.")
 
 
 # ==========================================================================
@@ -727,7 +756,7 @@ def main(argv=None):
             s.add_argument('--no-regional', action='store_true',
                            help="don't queue the follow-up regional-file jobs")
         if name == 'regional':
-            s.add_argument('--member', help='only this member (e.g. dflt, clubb_c8p)')
+            s.add_argument('--member', help="only this member (e.g. dflt, clubb_c8p), or 'obs'")
             s.add_argument('--force', action='store_true', help='rebuild existing files')
     a = ap.parse_args(argv)
     try:
