@@ -199,6 +199,9 @@ class Experiment:
         # Run length of the ensemble members (default: same as the default case)
         self.run_length = {k.upper(): c[k] for k in ('stop_option', 'stop_n', 'resubmit')
                            if c.get(k) is not None}
+        self.wallclock = c.get('wallclock')  # e.g. '06:00:00' for each member's case.run job
+        if self.wallclock is not None and not re.fullmatch(r'\d+:\d\d(:\d\d)?', str(self.wallclock)):
+            raise SetupError(f"wallclock must look like 06:00:00, got {self.wallclock!r}")
         if self.history_root:
             self.history_root = os.path.expandvars(os.path.expanduser(self.history_root))
 
@@ -287,7 +290,7 @@ def do_check(exp, quiet=False):
     if exp.start_year < y0:
         errors.append(f"start_year {exp.start_year} is before the run starts ({y0})")
     if have is None:
-        warnings.append(f"can't verify run length for STOP_OPTION={d.get('STOP_OPTION')}")
+        warnings.append(f"can't verify run length for STOP_OPTION={member_setting(exp, 'STOP_OPTION')}")
     elif have < need and extended:
         errors.append(f"the default case was extended (CONTINUE_RUN=TRUE), so its STOP_N/"
                       f"STOP_OPTION ({have} months) only describe its last segment. Set stop_option "
@@ -435,7 +438,8 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
         print(f"  {os.path.basename(root):45s} {ch}")
     if dry_run:
         print(f"\nFor each run: {create_clone} --keepexe --clone {exp.default.root} --case <new case>,"
-              f"\n  ./xmlchange CONTINUE_RUN=FALSE{''.join(',' + k + '=' + str(x) for k, x in exp.run_length.items())},"
+              f"\n  ./xmlchange CONTINUE_RUN=FALSE{''.join(',' + k + '=' + str(x) for k, x in exp.run_length.items())}"
+              f"{' JOB_WALLCLOCK_TIME=' + str(exp.wallclock) if exp.wallclock else ''},"
               f"\n  set the values in user_nl_cam, ./case.setup, ./preview_namelists, check that"
               f"\n  atm_in differs from the default only as intended, ./case.submit, and then"
               f"\n  {'(no regional job: --no-regional)' if no_regional else 'qsub a regional-file job (' + exp.regional_queue + ' queue) that waits for the run to finish'}.")
@@ -460,6 +464,9 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
             run([create_clone, '--keepexe', '--clone', exp.default.root, '--case', root], log=log)
             xml = ['CONTINUE_RUN=FALSE'] + [f"{k}={x}" for k, x in exp.run_length.items()]
             run(['./xmlchange', ','.join(xml)], cwd=root, log=log)
+            if exp.wallclock:
+                run(['./xmlchange', f'JOB_WALLCLOCK_TIME={exp.wallclock}', '--subgroup', 'case.run'],
+                    cwd=root, log=log)
             changes = exp.changes_for(p, v)
             for k, x in changes.items():
                 set_user_nl(os.path.join(root, 'user_nl_cam'), k, fmt_value(x))
@@ -603,6 +610,9 @@ nyears: {nyears}
 # stop_option: nmonths
 # stop_n: 14
 # resubmit: 0
+
+# Wall-clock limit of each member's run job (default: same as the default case)
+# wallclock: '06:00:00'
 
 # Region size in degrees (20 or 30)
 box_size: 20
