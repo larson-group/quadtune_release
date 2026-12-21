@@ -13,12 +13,12 @@ the folder containing it is the "experiment folder" (logs, regional files).
   qt_ensemble.py regional build any regional files that are ready but not yet built
 
 Typical use (on Derecho):
-  python qt_ensemble.py init --default-case /glade/derecho/scratch/$USER/mycase_dflt --name mytune
-  (edit mytune/experiment.yaml)
-  python qt_ensemble.py check  -c mytune/experiment.yaml
-  python qt_ensemble.py submit -c mytune/experiment.yaml --dry-run
-  python qt_ensemble.py submit -c mytune/experiment.yaml
-  python qt_ensemble.py status -c mytune/experiment.yaml
+  python qt_ensemble.py init /glade/work/$USER/qt_experiments/mytune --default-case /glade/derecho/scratch/$USER/mycase_dflt
+  (edit /glade/work/$USER/qt_experiments/mytune/experiment.yaml)
+  python qt_ensemble.py check  -c /glade/work/$USER/qt_experiments/mytune
+  python qt_ensemble.py submit -c /glade/work/$USER/qt_experiments/mytune --dry-run
+  python qt_ensemble.py submit -c /glade/work/$USER/qt_experiments/mytune
+  python qt_ensemble.py status -c /glade/work/$USER/qt_experiments/mytune
 """
 
 import argparse
@@ -238,11 +238,29 @@ def user_nl_setting(path, name):
 # ==========================================================================
 # Experiment settings
 # ==========================================================================
+def experiment_file(path):
+    """The experiment's settings file: path itself, or <path>/experiment.yaml for a folder."""
+    path = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path))))
+    if os.path.isdir(path) or not path.endswith(('.yaml', '.yml')):
+        return os.path.join(path, 'experiment.yaml')
+    return path
+
+
+def check_name(name):
+    """Experiment names become part of CESM case names."""
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]*', name or ''):
+        raise SetupError(f"experiment name {name!r}: use letters, digits, '_', '-' or '.', "
+                         f"starting with a letter (it becomes part of the case names)")
+    return name
+
+
 class Experiment:
     def __init__(self, config_path):
-        self.config_path = os.path.abspath(config_path)
+        self.config_path = experiment_file(config_path)
         self.dir = os.path.dirname(self.config_path)
-        with open(config_path) as f:
+        if not os.path.exists(self.config_path):
+            raise SetupError(f"no experiment settings file {self.config_path}")
+        with open(self.config_path) as f:
             c = yaml.safe_load(f) or {}
         self.c = c
         for key in ('name', 'default_case', 'params', 'nyears'):
@@ -718,7 +736,7 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
     if failed:
         print("Failed: " + ', '.join(failed) + "\nFix the problem, delete the failed case "
               "directories, and run submit again (existing cases are skipped).")
-    print(f"Check progress with: qt_ensemble.py status -c {exp.config_path}")
+    print(f"Check progress with: qt_ensemble.py status -c {exp.dir}")
 
 
 # ==========================================================================
@@ -975,9 +993,10 @@ box_size: 20
 """
 
 
-def do_init(default_case, name, folder=None):
+def do_init(default_case, folder, name=None):
     d = Case(default_case)
-    folder = os.path.abspath(folder or name)
+    folder = os.path.abspath(os.path.expandvars(os.path.expanduser(folder)))
+    name = check_name(name or os.path.basename(folder.rstrip('/')))
     path = os.path.join(folder, 'experiment.yaml')
     if os.path.exists(path):
         sys.exit(f"{path} already exists")
@@ -997,7 +1016,7 @@ def do_init(default_case, name, folder=None):
         f.write(TEMPLATE.format(path=path, name=name, default_case=d.root, params=params,
                                 start_year=y0, nyears=1))
     print(f"Wrote {path}\nEdit it (choose parameters and their low/high values), then run:\n"
-          f"  python {os.path.join(HERE, 'qt_ensemble.py')} check -c {path}")
+          f"  python {os.path.join(HERE, 'qt_ensemble.py')} check -c {folder}")
 
 
 # ==========================================================================
@@ -1005,15 +1024,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    i = sub.add_parser('init', help='write a starter experiment.yaml')
+    i = sub.add_parser('init', help='make an experiment folder with a starter experiment.yaml')
+    i.add_argument('folder', help="the experiment's folder; its name is the experiment name")
     i.add_argument('--default-case', required=True)
-    i.add_argument('--name', required=True, help='short experiment name')
-    i.add_argument('--dir', help='experiment folder (default: ./<name>)')
+    i.add_argument('--name', help='experiment name, if not the folder name')
     for name, hlp in (('check', 'check settings'), ('submit', 'create and submit the ensemble'),
                       ('status', 'show progress'), ('regional', 'build ready regional files'),
                       ('tune', 'run QuadTune on the regional files')):
         s = sub.add_parser(name, help=hlp)
-        s.add_argument('-c', '--config', required=True, help='experiment.yaml')
+        s.add_argument('-c', '--config', required=True,
+                       help="the experiment's folder (or its experiment.yaml)")
         if name == 'submit':
             s.add_argument('--dry-run', action='store_true', help='show what would be done')
             s.add_argument('--only', nargs='+', help='only these parameters or members')
@@ -1033,7 +1053,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'init':
-            return do_init(a.default_case, a.name, a.dir)
+            return do_init(a.default_case, a.folder, a.name)
         exp = Experiment(a.config)
         if a.cmd == 'check':
             errors, _ = do_check(exp)

@@ -43,15 +43,19 @@ The ensemble members are clones of it that reuse its executable.
 
 1. **Create a settings file** for the experiment:
 
-       python qt_ensemble.py init --default-case /glade/derecho/scratch/$USER/mycase_dflt --name mytune
+       python qt_ensemble.py init /glade/work/$USER/qt_experiments/mytune --default-case /glade/derecho/scratch/$USER/mycase_dflt
 
-   This writes `mytune/experiment.yaml`. Edit it: list the parameters to tune,
+   This makes the experiment folder and writes `experiment.yaml` in it. The
+   folder's name (`mytune`) is the experiment's name, which is also part of the
+   ensemble's case names (`mytune_<param>m`, `mytune_<param>p`). Every other
+   command takes the folder with `-c` (the path of its `experiment.yaml` also works).
+   Edit `experiment.yaml`: list the parameters to tune,
    each with a `[low, high]` pair, and the number of years to average (`nyears`).
    The parameters already set in your `user_nl_cam` are listed there as examples.
 
 2. **Check it** (changes nothing; works on Derecho or Casper):
 
-       python qt_ensemble.py check -c mytune/experiment.yaml
+       python qt_ensemble.py check -c /glade/work/$USER/qt_experiments/mytune
 
    Checks, among other things, that every parameter exists in the default
    case's `atm_in`, that the default value lies between low and high, that
@@ -60,8 +64,8 @@ The ensemble members are clones of it that reuse its executable.
 
 3. **Submit the ensemble** (on Derecho):
 
-       python qt_ensemble.py submit -c mytune/experiment.yaml --dry-run   # preview
-       python qt_ensemble.py submit -c mytune/experiment.yaml
+       python qt_ensemble.py submit -c /glade/work/$USER/qt_experiments/mytune --dry-run   # preview
+       python qt_ensemble.py submit -c /glade/work/$USER/qt_experiments/mytune
 
    For each parameter, two cases `<name>_<param>m` and `<name>_<param>p` are
    cloned from the default case and given the low or high value in
@@ -74,12 +78,12 @@ The ensemble members are clones of it that reuse its executable.
 
 4. **Watch progress:**
 
-       python qt_ensemble.py status -c mytune/experiment.yaml
+       python qt_ensemble.py status -c /glade/work/$USER/qt_experiments/mytune
 
 5. **Build any missing regional files** (e.g. the default case's, or after
    runs with RESUBMIT > 0):
 
-       python qt_ensemble.py regional -c mytune/experiment.yaml
+       python qt_ensemble.py regional -c /glade/work/$USER/qt_experiments/mytune
 
    Regional files go to `mytune/regional_files/`, named
    `<box><name>_<member>_Regional.nc` (member = `dflt`, `<param>m`, `<param>p`).
@@ -100,8 +104,8 @@ The ensemble members are clones of it that reuse its executable.
 
    *Command line:*
 
-       python qt_ensemble.py tune -c mytune/experiment.yaml              # text + plots
-       python qt_ensemble.py tune -c mytune/experiment.yaml --no-plots   # text only
+       python qt_ensemble.py tune -c /glade/work/$USER/qt_experiments/mytune              # text + plots
+       python qt_ensemble.py tune -c /glade/work/$USER/qt_experiments/mytune --no-plots   # text only
 
    The plots are then served at http://127.0.0.1:8010/ on the machine you're
    on; from your own computer, tunnel to it first (the command prints how).

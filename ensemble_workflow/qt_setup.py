@@ -104,8 +104,11 @@ def param_defaults(case, names):
     return out
 
 
-def write_experiment(path, name, default_case, params, nyears, **settings):
-    """Write (or update) experiment.yaml and return the Experiment.
+def write_experiment(folder, default_case, params, nyears, name=None, **settings):
+    """Write (or update) <folder>/experiment.yaml and return the Experiment.
+
+    folder: the experiment's folder; its last part is the experiment name (used in the
+    case names <name>_<param>m/p) unless name is given.
 
     params: {name: [low, high]}. Other settings as in experiment.yaml, e.g.
     one_sided_params, start_year, stop_option, stop_n, resubmit, wallclock, metrics,
@@ -114,7 +117,8 @@ def write_experiment(path, name, default_case, params, nyears, **settings):
     unknown = set(settings) - set(MANAGED)
     if unknown:
         raise SetupError(f"unknown setting(s): {', '.join(sorted(unknown))}")
-    path = os.path.abspath(os.path.expanduser(path))
+    path = qe.experiment_file(folder)
+    name = qe.check_name(name or os.path.basename(os.path.dirname(path)))
     old = {}
     if os.path.exists(path):
         with open(path) as f:
