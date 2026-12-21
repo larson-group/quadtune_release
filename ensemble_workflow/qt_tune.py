@@ -368,21 +368,63 @@ def _dash_run_options(**opts):
         dash.Dash.run = orig
 
 
-def _setup_jupyterhub_proxy():
-    """On JupyterHub the browser reaches the Dash server through jupyter-server-proxy
-    at <hub prefix>/proxy/<port>/. Dash finds that prefix with a JupyterLab extension
-    that NCAR's hub lacks, so give it the prefix JupyterHub tells the kernel."""
+def jupyter_base_url():
+    """Address prefix of the Jupyter server this kernel belongs to, as the browser sees
+    it, or None outside Jupyter. On it, jupyter-server-proxy serves <prefix>proxy/<port>/."""
+    prefix = os.environ.get('JUPYTERHUB_SERVICE_PREFIX')  # JupyterHub
+    if prefix:
+        return prefix.rstrip('/') + '/'
+    # NCAR's Open OnDemand Jupyter: the server's base_url is /node/<host>/<port>/, which
+    # NCAR also gives Dask as its dashboard link
+    link = os.environ.get('DASK_DISTRIBUTED__DASHBOARD__LINK', '')
+    if link.startswith('/') and '/proxy/' in link:
+        return link.split('/proxy/')[0] + '/'
+    if 'ondemand' in os.environ.get('PBS_O_HOST', '') and os.environ.get('host') \
+            and os.environ.get('port'):
+        return f"/node/{os.environ['host']}/{os.environ['port']}/"
+    return None
+
+
+def _setup_jupyter_proxy():
+    """Tell Dash where the browser reaches it: through jupyter-server-proxy at
+    <server prefix>proxy/<port>/. (Dash finds that prefix itself only with a
+    JupyterLab extension that NCAR's Jupyter lacks.)"""
     from dash import _jupyter
-    prefix = os.environ.get('JUPYTERHUB_SERVICE_PREFIX')
-    if prefix and 'base_subpath' not in _jupyter._jupyter_config:
+    prefix = jupyter_base_url()
+    if prefix:
         _jupyter._jupyter_config.update(base_subpath=prefix, server_url='')
 
 
-def plots_url(port=8010):
-    """Address of the plots page: through the hub's proxy on JupyterHub, else local."""
-    prefix = os.environ.get('JUPYTERHUB_SERVICE_PREFIX')
+_last_port = None
+
+
+def _port_free(port):
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(('127.0.0.1', port))
+            return True
+        except OSError:
+            return False
+
+
+def _choose_port(preferred):
+    """The preferred port, or the next free one (nodes are shared with other users).
+    A notebook rerun reuses its previous port (Dash replaces its own old server there)."""
+    if _last_port is not None and preferred == _last_port:
+        return preferred
+    for port in range(preferred, preferred + 100):
+        if _port_free(port):
+            return port
+    raise TuneError(f"no free port between {preferred} and {preferred + 99}")
+
+
+def plots_url(port=None):
+    """Address of the plots page: through the Jupyter proxy in a notebook, else local."""
+    port = port or _last_port or 8010
+    prefix = jupyter_base_url()
     if prefix:
-        return f"{prefix.rstrip('/')}/proxy/{port}/"
+        return f"{prefix}proxy/{port}/"
     return f"http://127.0.0.1:{port}/"
 
 
@@ -398,7 +440,8 @@ def run(exp, show='browser', settings=None, rewrite_config=False, port=None, jup
                         "QuadTune's requirements (quadtune/requirements.txt).")
     path = write_config(exp, rewrite=rewrite_config, overrides=settings)
     s = tune_settings(exp, settings)
-    port = port or s['port']
+    global _last_port
+    port = _choose_port(port or s['port']) if show != 'none' else None
     for d in (TUNING_FILES, os.path.dirname(path)):
         if d not in sys.path:
             sys.path.insert(0, d)
@@ -406,7 +449,7 @@ def run(exp, show='browser', settings=None, rewrite_config=False, port=None, jup
     import quadtune_driver
     importlib.reload(quadtune_driver)
     if show == 'jupyter':
-        _setup_jupyterhub_proxy()
+        _setup_jupyter_proxy()
         opts = dict(jupyter_mode='inline', jupyter_height=jupyter_height,
                     host='127.0.0.1', port=port, debug=False)
     elif show == 'browser':
@@ -420,6 +463,10 @@ def run(exp, show='browser', settings=None, rewrite_config=False, port=None, jup
         opts = dict(skip=True)
     else:
         raise TuneError(f"show must be 'browser', 'jupyter' or 'none', not {show!r}")
+    if port is not None:
+        if port != s['port']:
+            print(f"(port {s['port']} is in use; the plots use port {port})")
+        _last_port = port
     cwd = os.getcwd()
     os.chdir(os.path.dirname(path))  # QuadTune writes some files to the current folder
     try:
