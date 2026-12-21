@@ -3,7 +3,8 @@
 Tools for running a QuadTune perturbed-parameter ensemble with CAM/CESM on
 NCAR's Derecho/Casper and turning its output into QuadTune input.
 
-Requirements: Python 3.9+ with numpy, netCDF4 and PyYAML (e.g. `module load conda; conda activate npl`).
+Requirements: Python 3.9+ with numpy, netCDF4 and PyYAML (e.g. `module load conda; conda activate npl`);
+for the QuadTune step also scipy, scikit-learn, pandas, xarray, plotly and dash.
 
 ## Workflow: `qt_ensemble.py`
 
@@ -60,11 +61,13 @@ The ensemble members are clones of it that reuse its executable.
 
 6. **Run QuadTune**, in a Jupyter notebook or from the command line.
 
-   *JupyterHub:* open `quadtune_ensemble.ipynb` with a kernel that has
-   QuadTune's packages (`quadtune/requirements.txt`; on Casper e.g. a conda env
-   with plotly and dash), set the path to `experiment.yaml` in the first cell,
-   and run the cells. The plots appear in the notebook, through JupyterHub's
-   proxy (also reachable in a separate browser tab).
+   *JupyterHub (Open OnDemand):* open `quadtune_ensemble.ipynb` with the
+   standard **NPL 2026b** kernel (2025b also works), set the path to
+   `experiment.yaml`, and run the cells. NPL has everything QuadTune needs except
+   plotly and dash; the first cell then loads them from a shared add-on folder
+   (`/glade/work/stepheba/quadtune_addons`, interim until NPL includes them).
+   The plots appear in the notebook through the Jupyter server's proxy (the last
+   cell gives a link to open them in a separate browser tab).
 
    *Command line:*
 
