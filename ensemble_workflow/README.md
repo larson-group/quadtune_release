@@ -80,6 +80,19 @@ The ensemble members are clones of it that reuse its executable.
 
        python qt_ensemble.py status -c /glade/work/$USER/qt_experiments/mytune
 
+   **Made a mistake that affects every run?** This cancels all of the
+   experiment's queued and running jobs (submit job, runs, archiving,
+   regional-file jobs, resubmits), after listing them and asking you to type
+   their number:
+
+       python qt_ensemble.py cancel -c /glade/work/$USER/qt_experiments/mytune
+
+   It finds the jobs in PBS's queue (on Casper it also looks at Derecho's): any
+   job that runs in one of the member cases or writes its log into the experiment
+   folder, plus the jobs recorded at submission. The default case's own jobs are
+   never cancelled. Case folders are left in place; to start over, delete them
+   (and their archive folders) and submit again.
+
 5. **Build any missing regional files** (e.g. the default case's, or after
    runs with RESUBMIT > 0):
 

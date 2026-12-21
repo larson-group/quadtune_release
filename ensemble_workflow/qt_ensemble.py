@@ -23,6 +23,7 @@ Typical use (on Derecho):
 
 import argparse
 import datetime
+import getpass
 import glob
 import json
 import os
@@ -871,6 +872,154 @@ def run_state(exp, label, case, jobs, states, complete):
     return 'set up, not submitted'
 
 
+def _qstat_blocks(ids):
+    """{job id: {field: value}} from `qstat -f`, continuation lines joined."""
+    if not ids:
+        return {}
+    try:
+        out = subprocess.run(['qstat', '-f'] + ids, capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out = out.replace('\n\t', '')
+    jobs = {}
+    for block in out.split('Job Id: ')[1:]:
+        lines = block.split('\n')
+        fields = {}
+        for line in lines[1:]:
+            if ' = ' in line:
+                k, v = line.strip().split(' = ', 1)
+                fields[k] = v
+        jobs[lines[0].strip()] = fields
+    return jobs
+
+
+def _my_queued_jobs():
+    """Ids of the user's unfinished jobs, on this machine's PBS server and Derecho's."""
+    servers = [[]] if os.environ.get('NCAR_HOST') == 'derecho' else [[], ['@desched1']]
+    ids = []
+    for srv in servers:
+        where = srv[0][1:] if srv else 'this machine'
+        try:
+            p = subprocess.run(['qstat', '-w', '-u', getpass.getuser()] + srv,
+                               capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise SetupError(f"could not list your jobs on {where} ({e}); try again")
+        if p.returncode != 0 and p.stderr.strip():
+            raise SetupError(f"could not list your jobs on {where}: {p.stderr.strip()}")
+        ids += [ln.split()[0] for ln in p.stdout.splitlines() if re.match(r'\d+\.\S+\s', ln)]
+    return list(dict.fromkeys(ids))
+
+
+def ensemble_jobs(exp):
+    """The experiment's unfinished jobs: [(id, name, state, what)]. A job belongs to the
+    experiment if it runs in one of its member cases (run, archive, resubmits), writes its
+    log into the experiment folder (regional-file and submit jobs), or is recorded in
+    jobs.json / submit_job.json. The default case's own jobs are never included."""
+    def forms(path):  # the path as written and with links resolved
+        return {os.path.abspath(path), os.path.realpath(path)}
+    roots = {f: label for label, r, p, v in exp.members()[1:] for f in forms(r)}
+    dflt_roots = forms(exp.default.root)
+    exp_dirs = [d + '/' for d in forms(exp.dir)]
+    recorded = {}
+    path = os.path.join(exp.dir, 'jobs.json')
+    if os.path.exists(path):
+        for label, rec in json.load(open(path)).items():
+            for k, i in rec.items():
+                if k not in ('time', 'cancelled'):
+                    recorded[i.split('.')[0]] = label
+    sub = os.path.join(exp.dir, 'submit_job.json')
+    if os.path.exists(sub):
+        recorded[json.load(open(sub))['job'].split('.')[0]] = 'submit job'
+    found = []
+    # recorded jobs are looked up directly too: PBS's job list can lag a minute behind
+    ids = _my_queued_jobs()
+    listed = {i.split('.')[0] for i in ids}
+    ids += [f"{r}.desched1" for r in recorded if r not in listed]
+    for jid, f in _qstat_blocks(ids).items():
+        if f.get('job_state') in ('F', 'E', 'X', None):
+            continue
+        wd = re.search(r'PBS_O_WORKDIR=([^,]+)', f.get('Variable_List', ''))
+        wd = os.path.abspath(wd.group(1)) if wd else ''
+        if wd in dflt_roots or os.path.realpath(wd or '.') in dflt_roots:
+            continue
+        paths = ' '.join(f.get(k, '') for k in ('Output_Path', 'Error_Path', 'Submit_arguments'))
+        what = roots.get(wd) or roots.get(os.path.realpath(wd or '.')) or recorded.get(jid.split('.')[0])
+        if not what and any(d in paths for d in exp_dirs):
+            what = 'experiment folder'
+        if what:
+            found.append((jid, f.get('Job_Name', '?'), f['job_state'], what))
+    # the submit job first: it would otherwise go on creating and submitting runs
+    found.sort(key=lambda j: (j[1].split('_')[0] != 'qtsubmit', j[0]))
+    return found
+
+
+def list_jobs(jobs):
+    names = {'Q': 'queued', 'H': 'held (waiting for another job)', 'R': 'running',
+             'W': 'waiting', 'B': 'running (array)', 'S': 'suspended'}
+    for jid, name, st, what in jobs:
+        print(f"  {jid:22s} {name:34s} {names.get(st, st):32s} {what}")
+
+
+def do_cancel(exp, confirm=None, assume_yes=False):
+    """Cancel (qdel) all of the experiment's unfinished jobs. Returns the number cancelled.
+    Without assume_yes: on the command line it asks; otherwise confirm must equal the
+    number of jobs."""
+    jobs = ensemble_jobs(exp)
+    if not jobs:
+        print(f"PBS lists no queued or running jobs of experiment {exp.name} (its default "
+              "case's own jobs are never cancelled here).")
+        return 0
+    print(f"Jobs of experiment {exp.name}:")
+    list_jobs(jobs)
+    n = len(jobs)
+    if not assume_yes:
+        if confirm is None and sys.stdin.isatty() and not _in_notebook():
+            confirm = input(f"\nTo cancel these {n} jobs, type {n}: ").strip()
+        if str(confirm).strip() != str(n):
+            how = (f"set CANCEL = {n}" if _in_notebook() else
+                   f"type {n} when asked, or add -y")
+            print(f"\nNothing cancelled. To cancel these {n} jobs, {how}.")
+            return 0
+    ids = [j[0] for j in jobs]
+    p = subprocess.run(['qdel'] + ids, capture_output=True, text=True)
+    # qdel names each job it could not delete; "has finished" means it is gone anyway.
+    # (PBS's job lists can take a minute to show the change, so they are not re-read here.)
+    msgs = [ln for ln in (p.stderr + p.stdout).splitlines() if ln.strip()]
+    failed = {}
+    for ln in msgs:
+        for jid in ids:
+            if jid.split('.')[0] in ln and 'finished' not in ln.lower():
+                failed[jid] = ln.strip()
+    if p.returncode != 0 and not failed and not all('finished' in m.lower() for m in msgs):
+        failed = {jid: (msgs[0] if msgs else f"qdel exit {p.returncode}") for jid in ids}
+    left = [j for j in jobs if j[0] in failed]
+    stamp = datetime.datetime.now().isoformat(timespec='seconds')
+    path = os.path.join(exp.dir, 'jobs.json')
+    if os.path.exists(path):
+        data = json.load(open(path))
+        cancelled_labels = {j[3] for j in jobs}
+        for label in data:
+            if label in cancelled_labels:
+                data[label]['cancelled'] = stamp
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=1)
+    print(f"\nCancelled {n - len(left)} of {n} jobs (PBS's job lists may take a minute to "
+          "show it).")
+    if left:
+        print("Could not cancel:")
+        for j in left:
+            print(f"  {j[0]} {j[1]}: {failed[j[0]]}")
+    print("The case folders and any output are left in place. To start the ensemble over "
+          "(e.g. after fixing the default case): delete the member case folders"
+          + (f" ({exp.ensemble_root}/{exp.name}_*)" if exp.params else "")
+          + " and their archive folders, then submit again.")
+    return n - len(left)
+
+
+def _in_notebook():
+    return 'ipykernel' in sys.modules
+
+
 def do_status(exp):
     print(f"Experiment {exp.name}: {len(exp.params)} parameters, "
           f"years {exp.start_year}-{exp.start_year + exp.nyears - 1}\n")
@@ -900,6 +1049,8 @@ def do_status(exp):
         reg = os.path.exists(exp.regional_file(label))
         counts['done'] += reg
         state = run_state(exp, label, case, jobs.get(label, {}), states, archived + in_run == need)
+        if jobs.get(label, {}).get('cancelled') and state not in ('done', 'output complete'):
+            state = 'cancelled'
         print(f"  {shown:34s} {state[:28]:28s} {files:>13s}  {'yes' if reg else '-'}")
     total = len(exp.members())
     print(f"\n{counts['done']} of {total} regional files built ({exp.regional_dir}).")
@@ -1067,7 +1218,8 @@ def main(argv=None):
     i.add_argument('--name', help='experiment name, if not the folder name')
     for name, hlp in (('check', 'check settings'), ('submit', 'create and submit the ensemble'),
                       ('status', 'show progress'), ('regional', 'build ready regional files'),
-                      ('tune', 'run QuadTune on the regional files')):
+                      ('tune', 'run QuadTune on the regional files'),
+                      ('cancel', "cancel all of the experiment's queued and running jobs")):
         s = sub.add_parser(name, help=hlp)
         s.add_argument('-c', '--config', required=True,
                        help="the experiment's folder (or its experiment.yaml)")
@@ -1077,6 +1229,8 @@ def main(argv=None):
             s.add_argument('-y', '--yes', action='store_true', help="don't ask for confirmation")
             s.add_argument('--no-regional', action='store_true',
                            help="don't queue the follow-up regional-file jobs")
+        if name == 'cancel':
+            s.add_argument('-y', '--yes', action='store_true', help="don't ask for confirmation")
         if name == 'regional':
             s.add_argument('--member', help="only this member (e.g. dflt, clubb_c8p), or 'obs'")
             s.add_argument('--force', action='store_true', help='rebuild existing files')
@@ -1099,6 +1253,8 @@ def main(argv=None):
             do_submit(exp, a.dry_run, a.only, a.yes, a.no_regional)
         elif a.cmd == 'status':
             do_status(exp)
+        elif a.cmd == 'cancel':
+            do_cancel(exp, assume_yes=a.yes)
         elif a.cmd == 'regional':
             do_regional(exp, a.member, a.force)
         elif a.cmd == 'tune':
