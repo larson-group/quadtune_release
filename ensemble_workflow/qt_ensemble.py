@@ -136,6 +136,37 @@ class Case:
                 return p
         return None
 
+    def events(self):
+        """[(event, job ids)] from CaseStatus, e.g. ('model execution starting', ['8622734.desched1'])."""
+        path = os.path.join(self.root, 'CaseStatus')
+        out = []
+        if os.path.exists(path):
+            with open(path, errors='replace') as f:
+                for line in f:
+                    m = re.match(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d: (.*)$', line.strip())
+                    if not m:
+                        continue
+                    text = m.group(1)
+                    ids = re.findall(r'(\d+\.desched\d*|\d+\.casper\S*)', text)
+                    ev = re.match(r'^(model execution \w+|[\w.]+ \w+)', text)
+                    if ev:
+                        out.append((ev.group(1), ids))
+        return out
+
+    def model_date(self):
+        """Latest model date written to the coupler/mediator log in the run directory."""
+        rundir = self.get('RUNDIR') or ''
+        logs = [p for p in glob.glob(os.path.join(rundir, 'med.log.*')) +
+                glob.glob(os.path.join(rundir, 'cpl.log.*')) if not p.endswith('.gz')]
+        if not logs:
+            return None
+        path = max(logs, key=os.path.getmtime)
+        with open(path, 'rb') as f:
+            f.seek(max(0, os.path.getsize(path) - 20000))
+            tail = f.read().decode(errors='replace')
+        dates = re.findall(r'[Mm]odel [Dd]ate[:=\s]+(\d{4,})-?(\d\d)-?(\d\d)', tail)
+        return tuple(int(x) for x in dates[-1]) if dates else None
+
     def last_status(self):
         """Last event recorded in CaseStatus, e.g. 'case.run success'."""
         path = os.path.join(self.root, 'CaseStatus')
@@ -720,33 +751,107 @@ def history_progress(exp, case):
     return archived, in_run, len(names), stream
 
 
+def job_states(ids):
+    """{job id: (state letter, exit status or None)} from PBS, for jobs it still knows."""
+    ids = [i for i in ids if i]
+    if not ids:
+        return {}
+    try:
+        out = subprocess.run(['qstat', '-x', '-f'] + ids, capture_output=True, text=True,
+                             timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    states = {}
+    for block in out.split('Job Id: ')[1:]:
+        jid = block.split()[0]
+        st = re.search(r'job_state = (\w)', block)
+        ex = re.search(r'Exit_status = (-?\d+)', block)
+        states[jid.split('.')[0]] = (st.group(1) if st else None, int(ex.group(1)) if ex else None)
+    return states
+
+
+def _state(states, jid):
+    return states.get((jid or '').split('.')[0], (None, None))
+
+
+def run_state(exp, label, case, jobs, states, complete):
+    """Plain-words status of one run."""
+    events = case.events()
+    names = [e for e, _ in events]
+
+    def last(*evs):
+        idx = [i for i, e in enumerate(names) if e in evs]
+        return idx[-1] if idx else -1
+
+    if label == 'dflt' and complete:
+        return 'output complete'
+    i_sub, i_run = last('case.submit success'), last('case.run starting', 'model execution starting')
+    i_ok, i_err = last('model execution success', 'case.run success'), \
+        last('model execution error', 'case.run error')
+    i_arc, i_arc_ok, i_arc_err = last('st_archive starting'), last('st_archive success'), \
+        last('st_archive error')
+    run_id = jobs.get('case.run') or (events[i_run][1][0] if i_run >= 0 and events[i_run][1] else None)
+    arc_id = jobs.get('case.st_archive')
+    run_st, run_exit = _state(states, run_id)
+    if max(i_err, i_arc_err) > max(i_ok, i_arc_ok, i_run, i_sub):
+        return 'FAILED (model run)' if i_err > i_arc_err else 'FAILED (archiving)'
+    if i_arc_ok >= 0 and i_arc_ok > max(i_run, i_sub):
+        return 'done'
+    if i_arc >= 0 and i_arc > max(i_run, i_ok, i_sub):
+        return 'archiving'
+    if i_ok >= 0 and i_ok > i_run:
+        arc_st, _ = _state(states, arc_id)
+        return 'run done, archiving' if arc_st in ('Q', 'R', 'H') else 'run done'
+    if i_run >= 0 and i_run > i_sub:
+        if run_st == 'F' or (run_st is None and run_id and states and run_exit is not None):
+            return f"FAILED (run ended{', exit ' + str(run_exit) if run_exit else ''})"
+        date = case.model_date()
+        if date:
+            y0, m0 = (int(x) for x in case.get('RUN_STARTDATE', '0001-01-01').split('-')[:2])
+            month = (date[0] - y0) * 12 + date[1] - m0 + 1
+            total = run_months(exp) if label != 'dflt' else None
+            return f"running (month {month}{' of ' + str(total) if total else ''})"
+        return 'running'
+    if i_sub >= 0:
+        return {'Q': 'waiting in queue', 'H': 'held in queue', 'R': 'starting'}.get(run_st, 'submitted')
+    return 'set up, not submitted'
+
+
 def do_status(exp):
     print(f"Experiment {exp.name}: {len(exp.params)} parameters, "
           f"years {exp.start_year}-{exp.start_year + exp.nyears - 1}\n")
-    print(f"  {'member':34s} {'case status':28s} {'history files':>13s}  regional file")
+    print(f"  {'run':34s} {'status':28s} {'history files':>13s}  regional file")
     print(f"  {'':34s} {'':28s} {'(monthly)':>13s}")
     counts = {'done': 0}
+    path = os.path.join(exp.dir, 'jobs.json')
+    jobs = json.load(open(path)) if os.path.exists(path) else {}
+    ids = [i for rec in jobs.values() for k, i in rec.items() if k in ('case.run', 'case.st_archive')]
+    try:
+        ids += [ev[1][0] for ev in exp.default.events() if ev[1]][-2:]
+    except SetupError:
+        pass
+    states = job_states(ids)
     for label, root, p, v in exp.members():
+        shown = 'dflt (your default case)' if label == 'dflt' else label
         if not os.path.exists(root):
-            print(f"  {label:34s} {'not created':28s}")
+            print(f"  {shown:34s} {'not created':28s}")
             continue
         try:
             case = Case(root)
         except SetupError:
-            print(f"  {label:34s} {'(not a valid case)':28s}")
+            print(f"  {shown:34s} {'(not a valid case)':28s}")
             continue
         archived, in_run, need, _ = history_progress(exp, case)
         files = f"{archived + in_run}/{need}" + (" (run dir)" if in_run else "")
         reg = os.path.exists(exp.regional_file(label))
         counts['done'] += reg
-        shown = 'dflt (your default case)' if label == 'dflt' else label
-        print(f"  {shown:34s} {case.last_status()[:28]:28s} {files:>13s}  "
-              f"{'yes' if reg else '-'}")
+        state = run_state(exp, label, case, jobs.get(label, {}), states, archived + in_run == need)
+        print(f"  {shown:34s} {state[:28]:28s} {files:>13s}  {'yes' if reg else '-'}")
     total = len(exp.members())
     print(f"\n{counts['done']} of {total} regional files built ({exp.regional_dir}).")
     if not os.path.exists(exp.regional_file('dflt')):
-        print("The default case's status is that of its own runs; its regional file is "
-              "built from its existing output by `regional` (notebook: B2).")
+        print("The default case's regional file is built from its existing output by "
+              "`regional` (notebook: B2).")
     if counts['done'] == total:
         print("All regional files are ready for QuadTune.")
 
