@@ -282,6 +282,14 @@ class Experiment:
         self.start_year = int(c.get('start_year') or
                               int(self.default.get('RUN_STARTDATE', '1-01-01').split('-')[0]))
         self.box_size = c.get('box_size', 20)
+        try:
+            ok = float(self.box_size) > 0 and (180 / float(self.box_size)) % 1 == 0
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise SetupError(f"box_size must be a number of degrees that divides 180 evenly "
+                             f"(e.g. 20 or 30), got {self.box_size!r}")
+        self.box_size = float(self.box_size)
         self.regional_dir = os.path.join(self.dir, 'regional_files')
         self.log_dir = os.path.join(self.dir, 'logs')
         self.regional_queue = c.get('regional_queue', 'develop')
@@ -317,11 +325,39 @@ class Experiment:
                 out.append((label, os.path.join(self.ensemble_root, f"{self.name}_{label}"), p, val))
         return out
 
+    @property
+    def box_tag(self):
+        """Box size in file names, e.g. 20x20 (degrees latitude x longitude)."""
+        return f"{self.box_size:g}x{self.box_size:g}"
+
+    def regional_suffix(self, label):
+        return f"{label}_{self.box_tag}_Regional.nc"
+
     def regional_file(self, label):
-        return os.path.join(self.regional_dir, f"{self.box_size:g}{self.name}_{label}_Regional.nc")
+        """e.g. regional_files/mytune_clubb_c8m_20x20_Regional.nc"""
+        self._rename_old_files()
+        return os.path.join(self.regional_dir, f"{self.name}_{self.regional_suffix(label)}")
 
     def obs_file(self):
-        return os.path.join(self.regional_dir, f"{self.box_size:g}_OBS.nc")
+        """e.g. regional_files/OBS_20x20.nc"""
+        self._rename_old_files()
+        return os.path.join(self.regional_dir, f"OBS_{self.box_tag}.nc")
+
+    def _rename_old_files(self):
+        """Files named the old way (20mytune_dflt_Regional.nc, 20_OBS.nc) get the new names."""
+        if getattr(self, '_renamed', False) or not os.path.isdir(self.regional_dir):
+            return
+        self._renamed = True
+        b, d = f"{self.box_size:g}", self.regional_dir
+        old_new = [(f"{b}{self.name}_{label}_Regional.nc", f"{self.name}_{self.regional_suffix(label)}")
+                   for label, *_ in self.members()]
+        old_new.append((f"{b}_OBS.nc", f"OBS_{self.box_tag}.nc"))
+        for old, new in old_new:
+            if os.path.exists(os.path.join(d, old)) and not os.path.exists(os.path.join(d, new)):
+                try:
+                    os.rename(os.path.join(d, old), os.path.join(d, new))
+                except OSError:
+                    pass
 
     def changes_for(self, param, value):
         """All namelist settings a member changes: the parameter plus tied parameters."""
@@ -980,7 +1016,8 @@ nyears: {nyears}
 # metrics: [SWCF, LWCF, PRECT, TMQ, RESTOM]
 # metrics_file: my_metrics.yaml
 
-# Region size in degrees (20 or 30)
+# Size of the lat x lon boxes the regional files average over, in degrees (e.g. 20 or 30;
+# it must divide 180 evenly). It is part of the file names, e.g. OBS_20x20.nc
 box_size: 20
 
 # If the output was moved after the runs (e.g. to campaign storage), where to find it:

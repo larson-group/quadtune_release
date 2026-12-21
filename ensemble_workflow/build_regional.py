@@ -418,8 +418,8 @@ def build_regional_file(case, outfile, atm_in, params, box_size=20,
 
 
 def default_outfile(outdir, case, box_size):
-    # Same naming as draw_plots_hoz_2D.py: e.g. 20mycase_dflt_Regional.nc
-    return os.path.join(outdir, f"{box_size:g}{case}_Regional.nc")
+    # e.g. mycase_dflt_20x20_Regional.nc
+    return os.path.join(outdir, f"{case}_{box_size:g}x{box_size:g}_Regional.nc")
 
 
 def main(argv=None):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """
 Build the observational regional file that QuadTune compares the model against
-(e.g. 20_OBS.nc), from the obs sources given for each metric in metrics.yaml.
+(e.g. OBS_20x20.nc), from the obs sources given for each metric in metrics.yaml.
 
 The boxes and named regions are exactly those of the model regional files
 (build_regional.py), so model and observations are averaged the same way:
@@ -27,7 +27,7 @@ weighted like the model's annual mean); 'time: first' uses the first entry
 (for annual-mean files padded with empty months).
 
 Example:
-    python build_obs.py --box-size 20 --outfile 20_OBS.nc
+    python build_obs.py --box-size 20 --outfile OBS_20x20.nc
 """
 
 import argparse
@@ -224,7 +224,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--box-size', type=float, default=20.0)
-    p.add_argument('--outfile', help='default: <box>_OBS.nc')
+    p.add_argument('--outfile', help='default: OBS_<box>x<box>.nc')
     p.add_argument('--metrics-file', help=f'default {br.DEFAULT_METRICS_FILE}')
     p.add_argument('--metrics', nargs='+', help='default: all in the metrics file')
     p.add_argument('--compare-with', metavar='REGIONAL_FILE',
@@ -233,7 +233,7 @@ def main(argv=None):
     box = int(a.box_size) if a.box_size.is_integer() else a.box_size
     try:
         metrics = br.load_metrics(a.metrics_file, a.metrics)
-        out = a.outfile or f"{box:g}_OBS.nc"
+        out = a.outfile or f"OBS_{box:g}x{box:g}.nc"
         problems, _ = build_obs_file(out, metrics, box)
         for name, labels in problems.items():
             print(f"WARNING: {name}: no observations in {', '.join(labels[:8])}"

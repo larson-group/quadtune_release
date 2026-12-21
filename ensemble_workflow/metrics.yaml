@@ -16,7 +16,7 @@
 # Arithmetic is done in single precision, as in the original regional-file code.
 #
 # obs (optional) says where build_obs.py gets the observed value of the metric,
-# for QuadTune's obs file (e.g. 20_OBS.nc). A metric without obs can still be
+# for QuadTune's obs file (e.g. OBS_20x20.nc). A metric without obs can still be
 # written to the model regional files, but QuadTune cannot tune toward it.
 #   file     netCDF file on a regular lat/lon grid; $NAME is taken from _obs_dirs
 #   expr     expression of the file's variables, converted to the metric's units

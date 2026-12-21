@@ -86,8 +86,10 @@ The ensemble members are clones of it that reuse its executable.
        python qt_ensemble.py regional -c /glade/work/$USER/qt_experiments/mytune
 
    Regional files go to `mytune/regional_files/`, named
-   `<box><name>_<member>_Regional.nc` (member = `dflt`, `<param>m`, `<param>p`).
-   The observations file QuadTune compares against, `<box>_OBS.nc`, is made
+   `<name>_<member>_<box>_Regional.nc`, e.g. `mytune_clubb_c8m_20x20_Regional.nc`
+   (member = `dflt`, `<param>m`, `<param>p`; `20x20` = the box size in degrees,
+   setting `box_size`). The observations file QuadTune compares against,
+   `OBS_20x20.nc`, is made
    there too (see below), and checked against the default run: a warning
    is printed if a metric's observations differ wildly from the model in
    size (units?) or pattern (sign or definition?).
@@ -161,7 +163,7 @@ Each metric can name the observations QuadTune should tune it toward:
         expr: PRECT            # converted to the metric's units
 
 `build_obs.py` (run by `qt_ensemble.py regional`, or on its own:
-`python build_obs.py --box-size 20 --outfile 20_OBS.nc`) averages these
+`python build_obs.py --box-size 20 --outfile OBS_20x20.nc`) averages these
 into the same boxes and regions as the model, with the same rule for cells on
 box edges (each cell counts once). Cells with missing data are left out. Obs files must be on a regular
 lat/lon grid; monthly climatologies are averaged with equal month weights,

@@ -200,7 +200,7 @@ import numpy as np
 TUNED_METRICS = {metrics!r}
 EXTRA_METRICS = {extra!r}          # shown in plots, not tuned
 BOX_SIZE = {box}
-REGIONAL_PREFIX = {prefix!r}       # + 'dflt_Regional.nc' etc.
+REGIONAL_PREFIX = {prefix!r}       # + {dflt_suffix!r} etc.
 OBS_FILE = {obs!r}
 PARAMS_NAMES_SCALES_AND_SUFFIXES = {params}
 REGULARIZATION = {reglr!r}
@@ -245,7 +245,7 @@ def config_core():
     obsOffsetCol = (obsOffset[:, np.newaxis] * np.ones((1, numBoxesInMap.astype(int)))).reshape(-1, 1)
 
     folder_name = REGIONAL_PREFIX
-    defaultNcFilename = folder_name + 'dflt_Regional.nc'
+    defaultNcFilename = folder_name + {dflt_suffix!r}
     globTunedNcFilename = defaultNcFilename
     paramsNamesScalesAndSuffixes = [list(x) for x in PARAMS_NAMES_SCALES_AND_SUFFIXES]
 
@@ -325,11 +325,12 @@ def write_config(exp, rewrite=False, quiet=False, overrides=None):
                 if not quiet:
                     print(f"Using {path} as edited by hand (--rewrite-config replaces it)")
                 return path
-    params = [(p, param_scale(defaults[p]), f"{p}m_Regional.nc", f"{p}p_Regional.nc")
+    params = [(p, param_scale(defaults[p]), exp.regional_suffix(p + 'm'), exp.regional_suffix(p + 'p'))
               for p in s['params']]
     text = CONFIG_TEMPLATE.format(
         name=exp.name, experiment=exp.config_path, metrics=s['metrics'], extra=s['extra_metrics'],
-        box=exp.box_size, prefix=exp.regional_file('').replace('_Regional.nc', ''),
+        box=f"{exp.box_size:g}", prefix=os.path.join(exp.regional_dir, exp.name + '_'),
+        dflt_suffix=exp.regional_suffix('dflt'),
         obs=exp.obs_file(),
         params='[\n' + ''.join(f"    {x!r},\n" for x in params) + ']',
         reglr=s['regularization'], penalty=s['penalty'], wr=s['weighted_regions'],
