@@ -215,7 +215,7 @@ def calcObsGlobalAvgCol(varPrefixes,
         obsMetricValsColVarPrefix = setUpObsCol(obsMetricValsDict, metricsNamesVarPrefix, 0, 0, doObsOffset=False)
         #print("obsMetricValsColVarPrefix = ", obsMetricValsColVarPrefix)
         obsGlobalStdObsWeights[idx] = np.std(obsMetricValsColVarPrefix)
-        obsGlobalAvgObsWeights[idx] = np.dot(obsWeights.T, obsMetricValsColVarPrefix)
+        obsGlobalAvgObsWeights[idx] = np.dot(obsWeights.T, obsMetricValsColVarPrefix).item()
         # For sea-level pressure, the global avg is too large to serve as a representative normalization
         if varPrefix == 'PSL':
             obsGlobalAvgObsWeights[idx] = 1e-3 * obsGlobalAvgObsWeights[idx]

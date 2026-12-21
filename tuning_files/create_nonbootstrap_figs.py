@@ -2426,7 +2426,7 @@ def createThreeDotFig(metricsNames, paramsNames, transformedParamsNames,
                 metricPts[idx] = 0.5 * normlzdCurvMatrix[arrayRow, arrayCol] * dnormlzdParamPt ** 2 \
                                  + normlzdSensMatrixPoly[arrayRow, arrayCol] * dnormlzdParamPt \
                                  + normlzdConstMatrix[arrayRow, arrayCol]
-                metricPts[idx] = metricPts[idx] * np.abs(normMetricValsCol[arrayRow])
+                metricPts[idx] = metricPts[idx] * np.abs(normMetricValsCol[arrayRow]).item()
 
             #print("metricPts =", metricPts)
             threeDotFig.add_trace(
