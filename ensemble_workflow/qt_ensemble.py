@@ -739,10 +739,14 @@ def do_status(exp):
         files = f"{archived + in_run}/{need}" + (" (run dir)" if in_run else "")
         reg = os.path.exists(exp.regional_file(label))
         counts['done'] += reg
-        print(f"  {label:34s} {case.last_status()[:28]:28s} {files:>13s}  "
+        shown = 'dflt (your default case)' if label == 'dflt' else label
+        print(f"  {shown:34s} {case.last_status()[:28]:28s} {files:>13s}  "
               f"{'yes' if reg else '-'}")
     total = len(exp.members())
     print(f"\n{counts['done']} of {total} regional files built ({exp.regional_dir}).")
+    if not os.path.exists(exp.regional_file('dflt')):
+        print("The default case's status is that of its own runs; its regional file is "
+              "built from its existing output by `regional` (notebook: B2).")
     if counts['done'] == total:
         print("All regional files are ready for QuadTune.")
 
