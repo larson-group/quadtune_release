@@ -1294,7 +1294,7 @@ box_size: 20
 # regional_queue: develop
 # project: P12345678
 
-# Less common settings (test mode, qt_test.py, uses all of them):
+# Less common settings (test mode, qt_testmode.py, uses all of them):
 # Extra user_nl_cam settings for every new case
 # user_nl_cam: {nhtfrq: '0, -24'}
 # Rerun the default settings as a new case (<name>_dflt) with the members' run length and

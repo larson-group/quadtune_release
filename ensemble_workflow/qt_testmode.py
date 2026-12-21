@@ -21,14 +21,14 @@ The test uses these general experiment.yaml settings, which a real experiment ca
 use too: clone_default, averaging: all_output, user_nl_cam, note.
 
 In Python (notebook part T):
-    texp = qt_test.make_test_experiment('/glade/work/$USER/qt_experiments/mytune')
+    texp = qt_testmode.make_test_experiment('/glade/work/$USER/qt_experiments/mytune')
     ... the usual qt_ensemble / qt_setup / qt_tune calls with texp ...
-    qt_test.clean_up(texp, confirm)     # delete the test's cases, output and folder
+    qt_testmode.clean_up(texp, confirm)     # delete the test's cases, output and folder
 
 Command line:
-    python qt_test.py make -c /glade/work/$USER/qt_experiments/mytune [--params a b] [--days 5]
+    python qt_testmode.py make -c /glade/work/$USER/qt_experiments/mytune [--params a b] [--days 5]
     python qt_ensemble.py check  -c /glade/work/$USER/qt_experiments/mytune_test   (etc.)
-    python qt_test.py clean -c /glade/work/$USER/qt_experiments/mytune_test
+    python qt_testmode.py clean -c /glade/work/$USER/qt_experiments/mytune_test
 """
 
 import argparse
@@ -127,7 +127,7 @@ def make_test_experiment(source, params=None, days=DAYS, folder=None, wallclock=
 def _test_experiment(texp):
     texp = texp if isinstance(texp, qe.Experiment) else qe.Experiment(texp)
     if not texp.c.get('test_mode'):
-        raise SetupError(f"{texp.dir} is not a test experiment (made by qt_test)")
+        raise SetupError(f"{texp.dir} is not a test experiment (made by qt_testmode)")
     return texp
 
 
