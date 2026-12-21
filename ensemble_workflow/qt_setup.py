@@ -200,6 +200,16 @@ def submit(exp, confirm, walltime=None):
     """Submit the ensemble: a small job on Derecho's develop queue runs
     `qt_ensemble.py submit` there (cloning, namelist checks, case.submit).
     confirm must equal the number preview() asked for."""
+    rec_path = _submit_record(exp)
+    if os.path.exists(rec_path):
+        with open(rec_path) as f:
+            prev = json.load(f)
+        state = _job_state(prev['job'])
+        if state:
+            print(f"Not submitted: the submit job {prev['job']} from {prev['time']} is still "
+                  f"{'running' if state == 'R' else 'waiting in the queue'}. "
+                  f"Follow it with submit_log(exp).")
+            return None
     errors, warnings = qe.do_check(exp, quiet=True)
     if errors:
         qe.report(errors, warnings)
@@ -207,7 +217,8 @@ def submit(exp, confirm, walltime=None):
         return None
     todo = [m for m in exp.members()[1:] if not os.path.exists(m[1])]
     if not todo:
-        print("Nothing to submit: all ensemble cases already exist.")
+        print(f"Nothing to submit: all {len(exp.members()) - 1} ensemble cases already exist "
+              f"(their progress: do_status(exp)). Nothing was changed.")
         return None
     est = qe.estimate_cost(exp, todo)
     code = qe.confirmation_number(est)
@@ -216,13 +227,6 @@ def submit(exp, confirm, walltime=None):
         print(f"\nNot submitted: to confirm, set CONFIRM = {code} (it is {confirm!r}). "
               f"If you changed settings, run the preview again first.")
         return None
-    rec_path = _submit_record(exp)
-    if os.path.exists(rec_path):
-        with open(rec_path) as f:
-            prev = json.load(f)
-        if _job_state(prev['job']):
-            raise SetupError(f"the previous submit job {prev['job']} is still queued or "
-                             f"running; wait for it (submit_log shows its progress)")
     if exp.default.get('MACH') != 'derecho':
         raise SetupError(f"submitting from a notebook is set up for Derecho cases; "
                          f"{exp.default.get('MACH')} cases: use `qt_ensemble.py submit` there")
