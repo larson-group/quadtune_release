@@ -83,6 +83,43 @@ class Case:
     def name(self):
         return self.get('CASE')
 
+    def job_wallclock(self, job='case.run'):
+        """JOB_WALLCLOCK_TIME of one batch job (env_workflow.xml has one per job)."""
+        path = os.path.join(self.root, 'env_workflow.xml')
+        if os.path.exists(path):
+            for g in ET.parse(path).iter('group'):
+                if g.get('id') == job:
+                    for e in g.iter('entry'):
+                        if e.get('id') == 'JOB_WALLCLOCK_TIME' and e.get('value'):
+                            return e.get('value')
+        return self.get('JOB_WALLCLOCK_TIME')
+
+    def speed(self):
+        """(simulated years per wall-clock day, where it came from), from the newest
+        CIME timing file or, for a run still in its first segment, the coupler log."""
+        timing = sorted(glob.glob(os.path.join(self.root, 'timing', 'cesm_timing.*')),
+                        key=os.path.getmtime)
+        for path in reversed(timing):
+            with open(path, errors='replace') as f:
+                m = re.search(r'Model Throughput:\s*([\d.]+)\s*simulated_years/day', f.read())
+            if m and float(m.group(1)) > 0:
+                return float(m.group(1)), os.path.basename(path)
+        rundir = self.get('RUNDIR') or ''
+        logs = sorted(glob.glob(os.path.join(rundir, 'med.log.*')) +
+                      glob.glob(os.path.join(rundir, 'cpl.log.*')), key=os.path.getmtime)
+        for path in reversed(logs):
+            if path.endswith('.gz'):
+                continue
+            last = None
+            with open(path, errors='replace') as f:
+                for line in f:
+                    m = re.search(r'avg dt =\s*([\d.]+)\s*s/day', line)
+                    if m:
+                        last = float(m.group(1))
+            if last:
+                return 86400.0 / (last * 365.0), f"{os.path.basename(path)} (run in progress)"
+        return None, None
+
     def hist_dir(self):
         if self.get('DOUT_S', 'FALSE').upper() == 'TRUE':
             return os.path.join(self.get('DOUT_S_ROOT'), 'atm', 'hist')
@@ -188,6 +225,8 @@ class Experiment:
                 raise SetupError(f"params: {p} needs [low, high], got {rng!r}")
             self.params[str(p)] = list(rng)
         self.tied = {str(k): [str(x) for x in v] for k, v in (c.get('tied_params') or {}).items()}
+        # params whose low and high values are both above (or both below) the default
+        self.one_sided = [str(x) for x in (c.get('one_sided_params') or [])]
         self.ensemble_root = os.path.expandvars(os.path.expanduser(
             c.get('ensemble_root') or os.path.dirname(self.default.root)))
         self.nyears = int(c['nyears'])
@@ -337,14 +376,37 @@ def do_check(exp, quiet=False):
             continue
         if lo >= hi:
             errors.append(f"{p}: low ({lo}) must be less than high ({hi})")
-        elif isinstance(dv, float) and not (lo < dv < hi):
-            warnings.append(f"{p}: default value {dv:g} is not between low and high")
+        elif isinstance(dv, float):
+            if dv in (lo, hi):
+                errors.append(f"{p}: the default value {dv:g} equals one of the perturbed "
+                              f"values; QuadTune needs three different values")
+            elif not lo < dv < hi and p not in exp.one_sided:
+                side = 'larger' if lo > dv else 'smaller'
+                errors.append(f"{p}: both perturbed values ({lo:g}, {hi:g}) are {side} than the "
+                              f"default ({dv:g}). QuadTune can work with that; if it's intended, "
+                              f"confirm it by adding {p} to one_sided_params")
+            elif lo < dv < hi and p in exp.one_sided:
+                warnings.append(f"{p} is in one_sided_params, but the default {dv:g} lies "
+                                f"between low and high (remove it from one_sided_params)")
         for t in exp.tied.get(p, []):
             if nml and t.lower() not in nml:
                 errors.append(f"tied parameter {t} (follows {p}) is not in atm_in")
     for t in exp.tied:
         if t not in exp.params:
             errors.append(f"tied_params: {t} is not one of the tuned params")
+    for t in exp.one_sided:
+        if t not in exp.params:
+            errors.append(f"one_sided_params: {t} is not one of the tuned params")
+
+    # Cost and wall-clock time of the new runs
+    est = estimate_cost(exp)
+    say("")
+    say(cost_summary(est))
+    if est['ypd'] and est['wall_hours'] and est['wallclock_hours'] and \
+            est['wall_hours'] > 0.95 * est['wallclock_hours']:
+        warnings.append(f"each run needs about {est['wall_hours']:.1f} h at the default case's "
+                        f"speed, but its wall-clock limit is {est['wallclock']}: set wallclock "
+                        f"in experiment.yaml, or use RESUBMIT")
 
     # Metrics and the history fields they need
     say(f"\nMetrics ({len(exp.metrics)}): {' '.join(m.name for m in exp.metrics)}")
@@ -356,6 +418,13 @@ def do_check(exp, quiet=False):
         if m.obs and not os.path.exists(m.obs['file']):
             errors.append(f"{m.name}: obs file {m.obs['file']} not found")
     sample = sample_history_file(exp, d)
+    status_text = ''
+    if os.path.exists(os.path.join(d.root, 'CaseStatus')):
+        with open(os.path.join(d.root, 'CaseStatus'), errors='replace') as f:
+            status_text = f.read()
+    if sample is None and 'case.submit' not in status_text and 'case.run' not in status_text:
+        warnings.append("the default case hasn't been submitted yet. Its own run is the "
+                        "reference point of the ensemble: submit it too (./case.submit there)")
     if sample is None:
         warnings.append("the default case has no monthly history output yet, so the metrics' "
                         "fields can't be checked against it")
@@ -378,12 +447,89 @@ def do_check(exp, quiet=False):
 
     # Existing members
     existing = [label for label, root, p, _ in exp.members()[1:] if os.path.exists(root)]
+    for label, root, p, v in exp.members()[1:]:
+        if os.path.exists(root):
+            try:
+                path = Case(root).atm_in(prefer='docs')
+            except SetupError:
+                continue
+            have = read_nml(path).get(p.lower()) if path else None
+            if have is not None and have != float(v):
+                errors.append(f"{label}: the existing case {root} has {p} = {have:g}, but the "
+                              f"settings say {v:g}. Changing a value after its run exists needs "
+                              f"a new experiment name (or delete that case)")
     if existing:
         warnings.append(f"{len(existing)} ensemble case directories already exist and will "
                         f"be skipped by submit: {', '.join(existing)}")
     if not quiet:
         report(errors, warnings)
     return errors, warnings
+
+
+def _hours(hms):
+    try:
+        parts = [int(x) for x in str(hms).split(':')]
+    except ValueError:
+        return None
+    parts += [0] * (3 - len(parts))
+    return parts[0] + parts[1] / 60 + parts[2] / 3600
+
+
+def estimate_cost(exp, members=None):
+    """Approximate core-hours of the ensemble runs, from the default case's speed.
+    members: the runs to count (default: those not created yet)."""
+    d = exp.default
+    if members is None:
+        members = [m for m in exp.members()[1:] if not os.path.exists(m[1])]
+    ypd, source = d.speed()
+    months = run_months(exp)
+    if months is None and member_setting(exp, 'STOP_OPTION') in ('ndays', 'nday'):
+        months = int(member_setting(exp, 'STOP_N') or 0) * \
+            (int(member_setting(exp, 'RESUBMIT') or 0) + 1) * 12 / 365.0
+    pes = int(d.get('TOTALPES') or 0)
+    per_node = int(d.get('MAX_TASKS_PER_NODE') or 128)
+    charged = -(-pes // per_node) * per_node if pes else 0  # whole nodes are charged
+    est = dict(n=len(members), ypd=ypd, source=source, pes=pes, charged_cores=charged,
+               years=months / 12 if months else None,
+               wallclock=exp.wallclock or d.job_wallclock('case.run'),
+               per_year=None, per_member=None, total=None, wall_hours=None)
+    est['wallclock_hours'] = _hours(est['wallclock']) if est['wallclock'] else None
+    if ypd and charged:
+        est['per_year'] = charged * 24.0 / ypd
+        if est['years']:
+            segments = int(member_setting(exp, 'RESUBMIT') or 0) + 1
+            est['wall_hours'] = est['years'] / segments / ypd * 24.0
+            est['per_member'] = est['per_year'] * est['years']
+            est['total'] = est['per_member'] * est['n']
+    return est
+
+
+def _fmt_hours(h):
+    return f"{h:.1f} h" if h >= 1 else f"{h * 60:.0f} min"
+
+
+def cost_summary(est):
+    if not est['n']:
+        return "Cost: no new runs to submit."
+    if not est['ypd']:
+        return (f"Cost: unknown. The default case has no timing information yet (no finished "
+                f"run segment and no coupler log); {est['n']} new runs.")
+    lines = [f"Cost estimate (from the default case's speed, {est['ypd']:.2f} simulated years/day, "
+             f"{est['source']}):",
+             f"  {est['charged_cores']} cores -> {est['per_year']:,.0f} core-hours per simulated year"]
+    if est['total'] is not None:
+        lines.append(f"  {est['n']} runs x {est['years']:.3g} years -> about "
+                     f"{est['total']:,.0f} core-hours in total "
+                     f"(~{_fmt_hours(est['wall_hours'])} of wall-clock time per run segment plus startup, "
+                     f"limit {est['wallclock']})")
+    else:
+        lines.append(f"  {est['n']} runs; run length unknown")
+    return '\n'.join(lines)
+
+
+def confirmation_number(est):
+    """What the user types to confirm a submission: the estimated core-hours, rounded."""
+    return int(round(est['total'])) if est['total'] is not None else est['n']
 
 
 def report(errors, warnings):
@@ -486,12 +632,15 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
               f"\n  {'(no regional job: --no-regional)' if no_regional else 'qsub a regional-file job (' + exp.regional_queue + ' queue) that waits for the run to finish'}.")
         print(f"Regional files will go to {exp.regional_dir}")
         return
-    if (warnings and not assume_yes and
-            input("\nThere are warnings above. Continue? [y/N] ").strip().lower() != 'y'):
-        sys.exit("Stopped.")
-    elif not warnings and not assume_yes and \
-            input("\nProceed? [y/N] ").strip().lower() != 'y':
-        sys.exit("Stopped.")
+    est = estimate_cost(exp, todo)
+    print("\n" + cost_summary(est))
+    if not assume_yes:
+        if warnings:
+            print("\nThere are warnings above.")
+        code = confirmation_number(est)
+        what = "the estimated core-hours" if est['total'] is not None else "the number of runs"
+        if input(f"\nTo submit, type {what} ({code}): ").strip().replace(',', '') != str(code):
+            sys.exit("Stopped (nothing submitted).")
 
     os.makedirs(exp.log_dir, exist_ok=True)
     os.makedirs(exp.regional_dir, exist_ok=True)
@@ -672,9 +821,14 @@ default_case: {default_case}
 # ensemble_root: /glade/derecho/scratch/$USER
 
 # Parameters to tune, with the [low, high] values for the two runs of each.
-# The default value should lie between them.
+# The default value normally lies between them (see one_sided_params).
 params:
 {params}
+# Normally the default value lies between low and high. If both perturbed
+# values are on the same side of the default (both larger or both smaller),
+# confirm that it's intended by listing the parameter here:
+# one_sided_params: [clubb_c8]
+
 # Parameters that must always equal a tuned parameter, e.g.
 # tied_params:
 #   clubb_c6rt: [clubb_c6rtb, clubb_c6thl, clubb_c6thlb]

@@ -6,6 +6,35 @@ NCAR's Derecho/Casper and turning its output into QuadTune input.
 Requirements: Python 3.9+ with numpy, netCDF4 and PyYAML (e.g. `module load conda; conda activate npl`);
 for the QuadTune step also scipy, scikit-learn, pandas, xarray, plotly and dash.
 
+## Two ways to work: notebook or command line
+
+**JupyterHub notebook** (`quadtune_ensemble.ipynb`, standard NPL 2026b kernel): the
+whole workflow in one place. Part A sets up and submits the ensemble (describe
+the default case, look up parameter defaults, choose parameters and values, check,
+preview the cost, submit), Part B follows the runs and builds the regional
+files, Part C runs QuadTune and shows its plots. The notebook runs on Casper; it
+submits the ensemble through a small job on Derecho's `develop` queue, which
+creates and submits the cases there.
+
+**Command line** (`qt_ensemble.py`, below). Both use the same settings file,
+`experiment.yaml`, so you can switch between them.
+
+What you provide is a **default case**: a CESM case you have created, configured,
+built and submitted yourself. Its own run is the ensemble's reference point; the
+ensemble members are clones of it that reuse its executable and each change one
+parameter value.
+
+**Cost guard:** before anything is submitted, the cost of the new runs is estimated
+from the default case's own speed (its CIME timing files, or its coupler log while
+it is still running), and you confirm it by typing the estimated core-hours
+(`CONFIRM = ...` in the notebook; a prompt on the command line). `check` also warns
+if a run would need longer than its wall-clock limit.
+
+**One-sided ranges:** normally a parameter's default value lies between its low and
+high perturbed values. QuadTune also works when both are larger (or both smaller)
+than the default; `check` asks you to confirm that by listing the parameter in
+`one_sided_params`.
+
 ## Workflow: `qt_ensemble.py`
 
 You need one existing CESM case with the default parameter values. It must be
