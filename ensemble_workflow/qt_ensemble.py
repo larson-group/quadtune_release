@@ -121,6 +121,19 @@ class Case:
                 return 86400.0 / (last * 365.0), f"{os.path.basename(path)} (run in progress)"
         return None, None
 
+    def startup_seconds(self):
+        """Model initialization + finalization time of the latest timing file, or None."""
+        timing = sorted(glob.glob(os.path.join(self.root, 'timing', 'cesm_timing.*')),
+                        key=os.path.getmtime)
+        for path in reversed(timing):
+            with open(path, errors='replace') as f:
+                text = f.read()
+            m1 = re.search(r'Init Time\s*:\s*([\d.]+)', text)
+            m2 = re.search(r'Final Time\s*:\s*([\d.]+)', text)
+            if m1:
+                return float(m1.group(1)) + (float(m2.group(1)) if m2 else 0.0)
+        return None
+
     def hist_dir(self):
         if self.get('DOUT_S', 'FALSE').upper() == 'TRUE':
             return os.path.join(self.get('DOUT_S_ROOT'), 'atm', 'hist')
@@ -264,7 +277,15 @@ class Experiment:
         with open(self.config_path) as f:
             c = yaml.safe_load(f) or {}
         self.c = c
-        for key in ('name', 'default_case', 'params', 'nyears'):
+        # How each run's output is averaged into its regional file: 'seasonal' (the annual
+        # mean of seasonal means over nyears years of monthly output) or 'all_output' (the
+        # mean of every output time of the run, e.g. for short test runs)
+        self.averaging = c.get('averaging') or 'seasonal'
+        if self.averaging not in ('seasonal', 'all_output'):
+            raise SetupError(f"averaging must be 'seasonal' or 'all_output', got {self.averaging!r}")
+        required = ('name', 'default_case', 'params') + \
+            (('nyears',) if self.averaging == 'seasonal' else ())
+        for key in required:
             if key not in c or c[key] in (None, '', {}):
                 raise SetupError(f"{config_path}: '{key}' must be set")
         self.name = str(c['name'])
@@ -279,7 +300,7 @@ class Experiment:
         self.one_sided = [str(x) for x in (c.get('one_sided_params') or [])]
         self.ensemble_root = os.path.expandvars(os.path.expanduser(
             c.get('ensemble_root') or os.path.dirname(self.default.root)))
-        self.nyears = int(c['nyears'])
+        self.nyears = int(c.get('nyears') or 1)
         self.start_year = int(c.get('start_year') or
                               int(self.default.get('RUN_STARTDATE', '1-01-01').split('-')[0]))
         self.box_size = c.get('box_size', 20)
@@ -309,6 +330,14 @@ class Experiment:
             raise SetupError(f"wallclock must look like 06:00:00, got {self.wallclock!r}")
         if self.history_root:
             self.history_root = os.path.expandvars(os.path.expanduser(self.history_root))
+        # clone_default: also rerun the default settings as a new case (<name>_dflt) with the
+        # experiment's run length and user_nl_cam settings, instead of using the default
+        # case's own output
+        self.clone_default = bool(c.get('clone_default', False))
+        # Extra user_nl_cam settings for every new case, e.g. {'nhtfrq': '-24'}
+        self.user_nl_cam = {str(k): (', '.join(str(x) for x in v) if isinstance(v, (list, tuple))
+                                     else str(v)) for k, v in (c.get('user_nl_cam') or {}).items()}
+        self.note = c.get('note')  # shown by check and status
 
     def hist_dir(self, case):
         """Monthly history files of a case: the archive (or run) directory from the case
@@ -319,12 +348,18 @@ class Experiment:
 
     def members(self):
         """[(member label, caseroot, param or None, value or None)], default first."""
-        out = [('dflt', self.default.root, None, None)]
+        dflt_root = (os.path.join(self.ensemble_root, f"{self.name}_dflt") if self.clone_default
+                     else self.default.root)
+        out = [('dflt', dflt_root, None, None)]
         for p, (lo, hi) in self.params.items():
             for suffix, val in (('m', lo), ('p', hi)):
                 label = f"{p}{suffix}"
                 out.append((label, os.path.join(self.ensemble_root, f"{self.name}_{label}"), p, val))
         return out
+
+    def new_cases(self):
+        """The members that are new cases (cloned from the default case)."""
+        return self.members() if self.clone_default else self.members()[1:]
 
     @property
     def box_tag(self):
@@ -362,6 +397,8 @@ class Experiment:
 
     def changes_for(self, param, value):
         """All namelist settings a member changes: the parameter plus tied parameters."""
+        if param is None:
+            return {}
         ch = {param: value}
         for t in self.tied.get(param, []):
             ch[t] = value
@@ -389,6 +426,8 @@ def do_check(exp, quiet=False):
     d = exp.default
     say = (lambda s: None) if quiet else print
 
+    if exp.note:
+        say(f"NOTE: {exp.note}\n")
     say(f"Default case: {d.root}")
     say(f"  CESM source: {d.get('SRCROOT')}")
     say(f"  grid {d.get('ATM_GRID')}, start {d.get('RUN_STARTDATE')}, project {exp.project}")
@@ -410,33 +449,48 @@ def do_check(exp, quiet=False):
         errors.append("user_nl_cam sets interpolate_output = .true.; regional files need "
                       "native-grid output")
     nhtfrq = user_nl_setting(user_nl, 'nhtfrq')
-    if nhtfrq and nhtfrq.split(',')[0].strip() not in ('0', ''):
+    seasonal = exp.averaging == 'seasonal'
+    if seasonal and 'nhtfrq' not in exp.user_nl_cam and nhtfrq and nhtfrq.split(',')[0].strip() not in ('0', ''):
         errors.append(f"user_nl_cam sets nhtfrq = {nhtfrq}; the first history file must be monthly (0)")
     mfilt = user_nl_setting(user_nl, 'mfilt')
-    if mfilt and mfilt.split(',')[0].strip() not in ('1', ''):
+    if seasonal and 'mfilt' not in exp.user_nl_cam and mfilt and mfilt.split(',')[0].strip() not in ('1', ''):
         errors.append(f"user_nl_cam sets mfilt = {mfilt}; one month per history file (1) is required")
+
+    if exp.user_nl_cam:
+        say("  every new case also gets in user_nl_cam: "
+            + '; '.join(f"{k} = {v}" for k, v in exp.user_nl_cam.items()))
+    if exp.clone_default:
+        say(f"  the default settings are rerun as a new case too ({exp.name}_dflt)")
 
     # Run length vs. averaging period (DJF needs Jan/Feb of the year after the last year)
     y0, m0 = (int(x) for x in d.get('RUN_STARTDATE', '0001-01-01').split('-')[:2])
+    if not seasonal:
+        say("  regional files: the mean of all output times of each run")
     need = (exp.start_year + exp.nyears - y0) * 12 + 2 - (m0 - 1)
     have = run_months(exp)
     extended = d.get('CONTINUE_RUN', 'FALSE').upper() == 'TRUE' and not exp.run_length
-    say(f"  averaging years {exp.start_year}-{exp.start_year + exp.nyears - 1} "
-        f"(needs output through {exp.start_year + exp.nyears:04d}-02: {need} months of run)")
-    if exp.start_year < y0:
-        errors.append(f"start_year {exp.start_year} is before the run starts ({y0})")
-    if have is None:
-        warnings.append(f"can't verify run length for STOP_OPTION={member_setting(exp, 'STOP_OPTION')}")
-    elif have < need and extended:
-        errors.append(f"the default case was extended (CONTINUE_RUN=TRUE), so its STOP_N/"
-                      f"STOP_OPTION ({have} months) only describe its last segment. Set stop_option "
-                      f"and stop_n in experiment.yaml to the members' full length ({need} months "
-                      f"or more)")
-    elif have < need:
-        errors.append(f"members would run {have} months but {need} are needed. Increase "
-                      + ("stop_n in experiment.yaml" if exp.run_length else
-                         "STOP_N in the default case (or set stop_n in experiment.yaml)")
-                      + ", or reduce nyears")
+    if not seasonal:
+        if have is None and member_setting(exp, 'STOP_OPTION') not in ('ndays', 'nday', 'nhours',
+                                                                      'nhour', 'nsteps', 'nstep'):
+            warnings.append(f"can't verify run length for STOP_OPTION="
+                            f"{member_setting(exp, 'STOP_OPTION')}")
+    else:
+        say(f"  averaging years {exp.start_year}-{exp.start_year + exp.nyears - 1} "
+            f"(needs output through {exp.start_year + exp.nyears:04d}-02: {need} months of run)")
+        if exp.start_year < y0:
+            errors.append(f"start_year {exp.start_year} is before the run starts ({y0})")
+        if have is None:
+            warnings.append(f"can't verify run length for STOP_OPTION={member_setting(exp, 'STOP_OPTION')}")
+        elif have < need and extended:
+            errors.append(f"the default case was extended (CONTINUE_RUN=TRUE), so its STOP_N/"
+                          f"STOP_OPTION ({have} months) only describe its last segment. Set stop_option "
+                          f"and stop_n in experiment.yaml to the members' full length ({need} months "
+                          f"or more)")
+        elif have < need:
+            errors.append(f"members would run {have} months but {need} are needed. Increase "
+                          + ("stop_n in experiment.yaml" if exp.run_length else
+                             "STOP_N in the default case (or set stop_n in experiment.yaml)")
+                          + ", or reduce nyears")
     if int(member_setting(exp, 'RESUBMIT') or 0) > 0:
         warnings.append("RESUBMIT > 0: regional files can't be built automatically after the "
                         "last segment; run 'qt_ensemble.py regional' when the runs finish")
@@ -448,7 +502,7 @@ def do_check(exp, quiet=False):
         nml = {}
     else:
         nml = read_nml(atm_in)
-    say(f"\nParameters ({len(exp.params)}; {2 * len(exp.params)} new runs):")
+    say(f"\nParameters ({len(exp.params)}; {len(exp.new_cases())} new runs):")
     say(f"  {'name':32s} {'low':>12s} {'default':>12s} {'high':>12s}")
     for p, (lo, hi) in exp.params.items():
         dv = nml.get(p.lower())
@@ -508,7 +562,8 @@ def do_check(exp, quiet=False):
     if os.path.exists(os.path.join(d.root, 'CaseStatus')):
         with open(os.path.join(d.root, 'CaseStatus'), errors='replace') as f:
             status_text = f.read()
-    if sample is None and 'case.submit' not in status_text and 'case.run' not in status_text:
+    if sample is None and not exp.clone_default and 'case.submit' not in status_text \
+            and 'case.run' not in status_text:
         warnings.append("the default case hasn't been submitted yet. Its own run is the "
                         "reference point of the ensemble: submit it too (./case.submit there)")
     if sample is None:
@@ -532,9 +587,9 @@ def do_check(exp, quiet=False):
             warnings.append(f"couldn't read {sample}: {e}")
 
     # Existing members
-    existing = [label for label, root, p, _ in exp.members()[1:] if os.path.exists(root)]
-    for label, root, p, v in exp.members()[1:]:
-        if os.path.exists(root):
+    existing = [label for label, root, p, _ in exp.new_cases() if os.path.exists(root)]
+    for label, root, p, v in exp.new_cases():
+        if p is not None and os.path.exists(root):
             try:
                 path = Case(root).atm_in(prefer='docs')
             except SetupError:
@@ -566,8 +621,9 @@ def estimate_cost(exp, members=None):
     members: the runs to count (default: those not created yet)."""
     d = exp.default
     if members is None:
-        members = [m for m in exp.members()[1:] if not os.path.exists(m[1])]
+        members = [m for m in exp.new_cases() if not os.path.exists(m[1])]
     ypd, source = d.speed()
+    startup = d.startup_seconds()
     months = run_months(exp)
     if months is None and member_setting(exp, 'STOP_OPTION') in ('ndays', 'nday'):
         months = int(member_setting(exp, 'STOP_N') or 0) * \
@@ -578,14 +634,16 @@ def estimate_cost(exp, members=None):
     est = dict(n=len(members), ypd=ypd, source=source, pes=pes, charged_cores=charged,
                years=months / 12 if months else None,
                wallclock=exp.wallclock or d.job_wallclock('case.run'),
-               per_year=None, per_member=None, total=None, wall_hours=None)
+               per_year=None, per_member=None, total=None, wall_hours=None,
+               startup_hours=(startup or 0) / 3600.0)
     est['wallclock_hours'] = _hours(est['wallclock']) if est['wallclock'] else None
     if ypd and charged:
         est['per_year'] = charged * 24.0 / ypd
         if est['years']:
             segments = int(member_setting(exp, 'RESUBMIT') or 0) + 1
-            est['wall_hours'] = est['years'] / segments / ypd * 24.0
-            est['per_member'] = est['per_year'] * est['years']
+            est['wall_hours'] = est['years'] / segments / ypd * 24.0 + est['startup_hours']
+            est['per_member'] = est['per_year'] * est['years'] + \
+                charged * est['startup_hours'] * segments
             est['total'] = est['per_member'] * est['n']
     return est
 
@@ -606,8 +664,9 @@ def cost_summary(est):
     if est['total'] is not None:
         lines.append(f"  {est['n']} runs x {est['years']:.3g} years -> about "
                      f"{est['total']:,.0f} core-hours in total "
-                     f"(~{_fmt_hours(est['wall_hours'])} of wall-clock time per run segment plus startup, "
-                     f"limit {est['wallclock']})")
+                     f"(~{_fmt_hours(est['wall_hours'])} of wall-clock time per run segment"
+                     + (f" incl. {_fmt_hours(est['startup_hours'])} of model startup" if est['startup_hours']
+                        else " plus startup") + f", limit {est['wallclock']})")
     else:
         lines.append(f"  {est['n']} runs; run length unknown")
     return '\n'.join(lines)
@@ -657,8 +716,12 @@ def verify_namelist(exp, member_case, changes):
     for k, v in want.items():
         if new.get(k) != v:
             problems.append(f"{k}: expected {v}, atm_in has {new.get(k)}")
+    extra = {k.lower() for k in exp.user_nl_cam}
+    for k in extra:
+        if k not in new:
+            problems.append(f"{k}: set in user_nl_cam, but not in atm_in")
     for k in set(dflt) | set(new):
-        if k in want or dflt.get(k) == new.get(k):
+        if k in want or k in extra or dflt.get(k) == new.get(k):
             continue
         a, b = str(dflt.get(k)), str(new.get(k))
         if exp.default.name in a and a.replace(exp.default.name, member_case.name) == b:
@@ -699,7 +762,7 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
         sys.exit(f"\nThe default case is a {mach} case but this is {host}: "
                  f"log in to {mach} to submit (or use --dry-run to preview).")
 
-    todo = [m for m in exp.members()[1:] if not os.path.exists(m[1])
+    todo = [m for m in exp.new_cases() if not os.path.exists(m[1])
             and (only is None or m[2] in only or m[0] in only)]
     if not todo:
         print("\nNothing to submit: all ensemble cases already exist.")
@@ -708,7 +771,9 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
     print(f"\n{'Would submit' if dry_run else 'About to submit'} {len(todo)} runs:")
     for label, root, p, v in todo:
         ch = ', '.join(f"{k} = {fmt_value(x)}" for k, x in exp.changes_for(p, v).items())
-        print(f"  {os.path.basename(root):45s} {ch}")
+        print(f"  {os.path.basename(root):45s} {ch or '(default parameter values)'}")
+    if exp.user_nl_cam:
+        print("  and in every one: " + '; '.join(f"{k} = {x}" for k, x in exp.user_nl_cam.items()))
     if dry_run:
         print(f"\nFor each run: {create_clone} --keepexe --clone {exp.default.root} --case <new case>,"
               f"\n  ./xmlchange CONTINUE_RUN=FALSE{''.join(',' + k + '=' + str(x) for k, x in exp.run_length.items())}"
@@ -746,6 +811,8 @@ def do_submit(exp, dry_run=False, only=None, assume_yes=False, no_regional=False
             changes = exp.changes_for(p, v)
             for k, x in changes.items():
                 set_user_nl(os.path.join(root, 'user_nl_cam'), k, fmt_value(x))
+            for k, x in exp.user_nl_cam.items():
+                set_user_nl(os.path.join(root, 'user_nl_cam'), k, x)
             print("  case.setup + preview_namelists", flush=True)
             run(['./case.setup'], cwd=root, log=log)
             run(['./preview_namelists'], cwd=root, log=log)
@@ -790,10 +857,42 @@ def sample_history_file(exp, case):
     return None
 
 
+def output_stream(exp, case):
+    """History stream of the regional files' output: h0a (CAM7) or h0 (older CAM)."""
+    for d in (exp.hist_dir(case), case.get('RUNDIR') or ''):
+        if glob.glob(os.path.join(d, f"{case.name}.cam.h0a.*.nc")):
+            return 'h0a'
+        if glob.glob(os.path.join(d, f"{case.name}.cam.h0.*.nc")):
+            return 'h0'
+    return 'h0a'
+
+
+def run_finished(case):
+    """(model run finished, and archived if archiving is on) from the case's CaseStatus."""
+    names = [e for e, _ in case.events()]
+
+    def last(*evs):
+        idx = [i for i, e in enumerate(names) if e in evs]
+        return idx[-1] if idx else -1
+    i_ok = last('model execution success', 'case.run success')
+    i_start = last('case.submit success', 'case.run starting', 'model execution starting')
+    finished = i_ok >= 0 and i_ok > i_start
+    archived = case.get('DOUT_S', 'FALSE').upper() != 'TRUE' or last('st_archive success') > i_ok
+    return finished, finished and archived
+
+
 def history_progress(exp, case):
     """Monthly files of the averaging period: (number archived, number still in the run
-    directory, number needed, stream)."""
+    directory, number needed, stream). For averaging 'all_output': all files of the
+    output stream, and None needed."""
     hist, rundir = exp.hist_dir(case), case.get('RUNDIR') or ''
+    if exp.averaging == 'all_output':
+        stream = output_stream(exp, case)
+        arch = build_regional.output_files(hist, case.name, 'cam', stream)
+        names = {os.path.basename(f) for f in arch}
+        run = [f for f in build_regional.output_files(rundir, case.name, 'cam', stream)
+               if os.path.basename(f) not in names] if rundir and rundir != hist else []
+        return len(arch), len(run), None, stream
     stream = 'h0a'
     sample = sample_history_file(exp, case)
     if sample and '.cam.h0.' in sample:
@@ -838,7 +937,7 @@ def run_state(exp, label, case, jobs, states, complete):
         idx = [i for i, e in enumerate(names) if e in evs]
         return idx[-1] if idx else -1
 
-    if label == 'dflt' and complete:
+    if label == 'dflt' and complete and not exp.clone_default:
         return 'output complete'
     i_sub, i_run = last('case.submit success'), last('case.run starting', 'model execution starting')
     i_ok, i_err = last('model execution success', 'case.run success'), \
@@ -917,7 +1016,7 @@ def ensemble_jobs(exp):
     jobs.json / submit_job.json. The default case's own jobs are never included."""
     def forms(path):  # the path as written and with links resolved
         return {os.path.abspath(path), os.path.realpath(path)}
-    roots = {f: label for label, r, p, v in exp.members()[1:] for f in forms(r)}
+    roots = {f: label for label, r, p, v in exp.new_cases() for f in forms(r)}
     dflt_roots = forms(exp.default.root)
     exp_dirs = [d + '/' for d in forms(exp.dir)]
     recorded = {}
@@ -1021,10 +1120,13 @@ def _in_notebook():
 
 
 def do_status(exp):
+    if exp.note:
+        print(f"NOTE: {exp.note}\n")
     print(f"Experiment {exp.name}: {len(exp.params)} parameters, "
-          f"years {exp.start_year}-{exp.start_year + exp.nyears - 1}\n")
+          + (f"years {exp.start_year}-{exp.start_year + exp.nyears - 1}\n"
+             if exp.averaging == 'seasonal' else "mean of all output of each run\n"))
     print(f"  {'run':34s} {'status':28s} {'history files':>13s}  regional file")
-    print(f"  {'':34s} {'':28s} {'(monthly)':>13s}")
+    print(f"  {'':34s} {'':28s} {'(monthly)' if exp.averaging == 'seasonal' else '':>13s}")
     counts = {'done': 0}
     path = os.path.join(exp.dir, 'jobs.json')
     jobs = json.load(open(path)) if os.path.exists(path) else {}
@@ -1035,7 +1137,8 @@ def do_status(exp):
         pass
     states = job_states(ids)
     for label, root, p, v in exp.members():
-        shown = 'dflt (your default case)' if label == 'dflt' else label
+        shown = label if label != 'dflt' else \
+            'dflt (rerun as a new case)' if exp.clone_default else 'dflt (your default case)'
         if not os.path.exists(root):
             print(f"  {shown:34s} {'not created':28s}")
             continue
@@ -1045,16 +1148,18 @@ def do_status(exp):
             print(f"  {shown:34s} {'(not a valid case)':28s}")
             continue
         archived, in_run, need, _ = history_progress(exp, case)
-        files = f"{archived + in_run}/{need}" + (" (run dir)" if in_run else "")
+        files = (f"{archived + in_run}/{need}" if need else f"{archived + in_run}") + \
+            (" (run dir)" if in_run else "")
         reg = os.path.exists(exp.regional_file(label))
         counts['done'] += reg
-        state = run_state(exp, label, case, jobs.get(label, {}), states, archived + in_run == need)
+        complete = archived + in_run == need if need else run_finished(case)[0]
+        state = run_state(exp, label, case, jobs.get(label, {}), states, complete)
         if jobs.get(label, {}).get('cancelled') and state not in ('done', 'output complete'):
             state = 'cancelled'
         print(f"  {shown:34s} {state[:28]:28s} {files:>13s}  {'yes' if reg else '-'}")
     total = len(exp.members())
     print(f"\n{counts['done']} of {total} regional files built ({exp.regional_dir}).")
-    if not os.path.exists(exp.regional_file('dflt')):
+    if not exp.clone_default and not os.path.exists(exp.regional_file('dflt')):
         print("The default case's regional file is built from its existing output by "
               "`regional` (notebook: B2).")
     if counts['done'] == total:
@@ -1078,7 +1183,16 @@ def do_regional(exp, member=None, force=False):
             continue
         case = Case(root)
         archived, in_run, need, stream = history_progress(exp, case)
-        if archived == need:
+        files = None
+        if need is None:  # averaging 'all_output': wait until the run has finished
+            finished, archived_ok = run_finished(case)
+            if not finished or not (archived or in_run):
+                print(f"{label}: waiting for the run to finish")
+                waiting += 1
+                continue
+            hist_dir = exp.hist_dir(case) if archived_ok and archived else case.get('RUNDIR')
+            files = build_regional.output_files(hist_dir, case.name, 'cam', stream)
+        elif archived == need:
             hist_dir = exp.hist_dir(case)
         elif in_run == need:
             hist_dir = case.get('RUNDIR')  # run finished but not archived (yet)
@@ -1093,7 +1207,8 @@ def do_regional(exp, member=None, force=False):
                 sys.exit(f"{label}: {atm_in} has {p} = {dv}, expected {v}. Stopping.")
         build_regional.build_regional_file(
             case.name, out, atm_in, params, exp.box_size, hist_dir=hist_dir,
-            start_year=exp.start_year, nyears=exp.nyears, stream=stream, metrics=exp.metrics)
+            start_year=exp.start_year, nyears=exp.nyears, stream=stream, metrics=exp.metrics,
+            files=files)
         built += 1
     print(f"\nBuilt {built} regional file(s); {waiting} member(s) not ready yet.")
     if member in (None, 'obs'):
@@ -1178,6 +1293,18 @@ box_size: 20
 # Queue and project for the small regional-file jobs (project defaults to the case's)
 # regional_queue: develop
 # project: P12345678
+
+# Less common settings (test mode, qt_test.py, uses all of them):
+# Extra user_nl_cam settings for every new case
+# user_nl_cam: {nhtfrq: '0, -24'}
+# Rerun the default settings as a new case (<name>_dflt) with the members' run length and
+# user_nl_cam settings, instead of using the default case's own output
+# clone_default: true
+# How a run's output becomes its regional file: seasonal (default; annual mean of seasonal
+# means over nyears) or all_output (mean of all output times, e.g. for short runs)
+# averaging: all_output
+# A note shown by check and status
+# note: 'trying a new metric'
 """
 
 

@@ -33,7 +33,8 @@ from qt_ensemble import Case, SetupError  # noqa: E402
 # (e.g. tune:, history_root, metrics_file) are kept as they are.
 MANAGED = ['name', 'default_case', 'ensemble_root', 'params', 'one_sided_params', 'tied_params',
            'nyears', 'start_year', 'stop_option', 'stop_n', 'resubmit', 'wallclock',
-           'metrics', 'box_size', 'project']
+           'metrics', 'box_size', 'project', 'averaging', 'clone_default', 'user_nl_cam',
+           'note']
 
 
 def _case(case):
@@ -114,6 +115,11 @@ def write_experiment(folder, default_case, params, nyears, name=None, **settings
     one_sided_params, start_year, stop_option, stop_n, resubmit, wallclock, metrics,
     ensemble_root, tied_params, box_size, project; None leaves a setting out.
     Settings this function doesn't manage (e.g. tune:) are kept."""
+    if not isinstance(params, dict) or not isinstance(name, (str, type(None))):
+        raise SetupError("write_experiment(folder, default_case, params, nyears, ...) got its "
+                         "arguments in an older order: this notebook is older than the "
+                         "QuadTune code. Copy the current notebook from ensemble_workflow/ "
+                         "(your experiment's settings are unchanged)")
     unknown = set(settings) - set(MANAGED)
     if unknown:
         raise SetupError(f"unknown setting(s): {', '.join(sorted(unknown))}")
@@ -154,8 +160,10 @@ def _members_exist(cfg):
     try:
         exp_root = os.path.expandvars(os.path.expanduser(
             cfg.get('ensemble_root') or os.path.dirname(cfg['default_case'])))
-        return any(os.path.exists(os.path.join(exp_root, f"{cfg['name']}_{p}{s}"))
-                   for p in cfg.get('params', {}) for s in 'mp')
+        labels = [f"{p}{s}" for p in cfg.get('params', {}) for s in 'mp'] + \
+            (['dflt'] if cfg.get('clone_default') else [])
+        return any(os.path.exists(os.path.join(exp_root, f"{cfg['name']}_{label}"))
+                   for label in labels)
     except (KeyError, TypeError):
         return False
 
@@ -163,11 +171,15 @@ def _members_exist(cfg):
 def preview(exp):
     """Show what submit would do and what it costs; returns the confirmation number."""
     errors, warnings = qe.do_check(exp, quiet=True)
-    todo = [m for m in exp.members()[1:] if not os.path.exists(m[1])]
+    todo = [m for m in exp.new_cases() if not os.path.exists(m[1])]
+    if exp.note:
+        print(f"NOTE: {exp.note}\n")
     print(f"Ensemble {exp.name}: {len(todo)} new runs (cases in {exp.ensemble_root})")
     for label, root, p, v in todo:
         ch = ', '.join(f"{k} = {qe.fmt_value(x)}" for k, x in exp.changes_for(p, v).items())
-        print(f"  {os.path.basename(root):45s} {ch}")
+        print(f"  {os.path.basename(root):45s} {ch or '(default parameter values)'}")
+    if exp.user_nl_cam:
+        print("  and in every one: " + '; '.join(f"{k} = {x}" for k, x in exp.user_nl_cam.items()))
     est = qe.estimate_cost(exp, todo)
     print("\n" + qe.cost_summary(est))
     qe.report(errors, warnings)
@@ -219,9 +231,9 @@ def submit(exp, confirm, walltime=None):
         qe.report(errors, warnings)
         print("\nNot submitted: fix the errors above first.")
         return None
-    todo = [m for m in exp.members()[1:] if not os.path.exists(m[1])]
+    todo = [m for m in exp.new_cases() if not os.path.exists(m[1])]
     if not todo:
-        print(f"Nothing to submit: all {len(exp.members()) - 1} ensemble cases already exist "
+        print(f"Nothing to submit: all {len(exp.new_cases())} ensemble cases already exist "
               f"(their progress: do_status(exp)). Nothing was changed.")
         return None
     est = qe.estimate_cost(exp, todo)

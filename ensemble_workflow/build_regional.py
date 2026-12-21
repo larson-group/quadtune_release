@@ -32,6 +32,7 @@ Example:
 
 import argparse
 import ast
+import glob
 import os
 import re
 import sys
@@ -193,8 +194,9 @@ def season_files(hist_dir, case, start_year, nyears, comp='cam', stream='h0a'):
     return files
 
 
-def _read_fields(path, fields, lev_idx):
-    """Read the needed fields from one file as float64. lev_idx caches level indices."""
+def _read_fields(path, fields, lev_idx, all_times=False):
+    """Read the needed fields from one file as float64. lev_idx caches level indices.
+    all_times: sum over all time samples of the file (else the first sample only)."""
     with netCDF4.Dataset(path) as f:
         f.set_auto_mask(False)
         out = {}
@@ -207,14 +209,42 @@ def _read_fields(path, fields, lev_idx):
                 if v.dimensions[-1] != 'ncol' or len(v.dimensions) != 2:
                     raise ValueError(f"{var} has dimensions {v.dimensions}; a metric needs a "
                                      f"(time, ncol) field, or at({var}, p) for one level")
-                out[key] = np.asarray(v[0, :], dtype=np.float64)
+                out[key] = (np.asarray(v[:, :], dtype=np.float64).sum(axis=0) if all_times
+                            else np.asarray(v[0, :], dtype=np.float64))
             else:
                 if len(v.dimensions) != 3 or v.dimensions[1] != 'lev':
                     raise ValueError(f"at({var}, ...): {var} has no 'lev' dimension")
                 if lev not in lev_idx:
                     lev_idx[lev] = int(np.abs(f.variables['lev'][:] - lev).argmin())
-                out[key] = np.asarray(v[0, lev_idx[lev], :], dtype=np.float64)
+                out[key] = (np.asarray(v[:, lev_idx[lev], :], dtype=np.float64).sum(axis=0)
+                            if all_times else np.asarray(v[0, lev_idx[lev], :], dtype=np.float64))
     return out
+
+
+def output_files(hist_dir, case, comp='cam', stream='h0a'):
+    """All history files of one stream of a case, in time order."""
+    return sorted(glob.glob(os.path.join(hist_dir, f"{case}.{comp}.{stream}.*.nc")))
+
+
+def mean_of_all_output(files, fields, verbose=True):
+    """Mean of the needed fields over every time sample in the files (for runs too short
+    for seasonal means, e.g. test runs of a few days)."""
+    if not files:
+        raise FileNotFoundError("no history files to average")
+    lat, lon, area = _read_grid(files[0])
+    lev_idx, acc, n = {}, None, 0
+    for path in files:
+        with netCDF4.Dataset(path) as f:
+            n += len(f.dimensions['time'])
+        values = _read_fields(path, fields, lev_idx, all_times=True)
+        if acc is None:
+            acc = values
+        else:
+            for k in acc:
+                acc[k] += values[k]
+    if verbose:
+        print(f"  averaged {n} output times in {len(files)} files", flush=True)
+    return {k: v / n for k, v in acc.items()}, lat, lon, area
 
 
 def _read_grid(path):
@@ -390,8 +420,10 @@ def write_regional_file(path, values, params, source='', metrics=()):
 def build_regional_file(case, outfile, atm_in, params, box_size=20,
                         hist_dir=None, start_year=None, nyears=None,
                         climo_file=None, comp='cam', stream='h0a', verbose=True,
-                        metrics=None):
-    """metrics: list of Metric (default: everything in metrics.yaml)."""
+                        metrics=None, files=None):
+    """metrics: list of Metric (default: everything in metrics.yaml).
+    files: average all time samples of these history files instead of building the
+    seasonal climatology (hist_dir, start_year and nyears are then not used)."""
     t0 = time.time()
     metrics = load_metrics() if metrics is None else metrics
     fields_needed = needed_fields(metrics)
@@ -400,6 +432,11 @@ def build_regional_file(case, outfile, atm_in, params, box_size=20,
             print(f"{case}: reading climatology {climo_file}", flush=True)
         fields, lat, lon, area = climatology_from_file(climo_file, fields_needed)
         source = climo_file
+    elif files is not None:
+        if verbose:
+            print(f"{case}: mean of all output in {len(files)} files", flush=True)
+        fields, lat, lon, area = mean_of_all_output(files, fields_needed, verbose)
+        source = f"mean of all output times in {len(files)} files, {files[0]} to {files[-1]}"
     else:
         if verbose:
             print(f"{case}: computing ANN climatology from {hist_dir} "

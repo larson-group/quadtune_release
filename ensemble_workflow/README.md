@@ -145,6 +145,30 @@ The ensemble members are clones of it that reuse its executable.
    Metrics whose names contain one another (SWCF and MSWCF) can't be used
    together, because QuadTune matches metric names by substring.
 
+## Test mode: `qt_test.py`
+
+Before spending the core-hours of a real ensemble, you can try the whole
+pipeline with a few short runs. From a real experiment's settings,
+
+    python qt_test.py make -c /glade/work/$USER/qt_experiments/mytune
+
+writes a separate test experiment in `mytune_test/` (cases `mytune_test_*`):
+only 2 of the parameters (`--params` to choose), the default settings rerun
+as a new case (`mytune_test_dflt`, so your default case isn't touched),
+5-day runs (`--days`) with daily output in the first history file, and
+regional files that average all of a run's output. Then use the usual
+commands on `mytune_test` (`check`, `submit`, `status`, `regional`, `tune`,
+`cancel`): everything after `make` is the real pipeline, so a test that works
+shows that each step works. The QuadTune results of a test mean nothing.
+With 1920 cores a test of 5 runs costs about 700 core-hours, mostly model
+startup. `python qt_test.py clean -c .../mytune_test` deletes the test's cases,
+their output and the test folder afterwards. In the notebook this is Part T.
+
+`qt_test.py` holds everything specific to the test. The settings it uses are
+general ones a real experiment can use too (see the `init` template):
+`user_nl_cam` (extra settings for every new case), `clone_default` (rerun
+the default settings as a new case), `averaging: all_output` and `note`.
+
 ## Choosing and adding metrics: `metrics.yaml`
 
 The variables in the regional files are defined in `metrics.yaml`, one entry
