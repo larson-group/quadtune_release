@@ -36,6 +36,22 @@ import quadtune_driver
 #
 ########################################################################################################
 
+
+def createAnnotatedHeatmap(z, x, y, colorscale, showscale=True, ygap=1, xgap=1):
+    """
+    Heatmap with each cell's value written in it (empty cells for NaN). Replaces
+    plotly.figure_factory.create_annotated_heatmap, which plotly 7 removed; works with
+    plotly 6 and 7.
+    """
+    z = np.asarray(z, dtype=float)
+    text = [['' if np.isnan(v) else f'{v:g}' for v in row] for row in z]
+    fig = go.Figure(data=go.Heatmap(z=z, x=x, y=y, colorscale=colorscale,
+                                    showscale=showscale, ygap=ygap, xgap=xgap,
+                                    text=text, texttemplate='%{text}', hoverongaps=False))
+    fig.update_layout(xaxis=dict(ticks='', dtick=1, side='top', showgrid=False),
+                      yaxis=dict(ticks='', dtick=1, ticksuffix='  ', showgrid=False))
+    return fig
+
 def createFigs(numMetricsNoSpecial, metricsNames, metricsNamesNoprefix,
                numMetricsToTune,
                varPrefixes, mapVarIdx, boxSize,
@@ -2502,7 +2518,7 @@ def createCorrArrayFig(matrix, indexLabels, title):
     #print("maskedAngles =", maskedRoundedCosAnglesMatrix)
     #print("cosAnglesMatrix =", cosAnglesMatrix)
     #print("upTriMask =", upTriMask)
-    corrArrayFig = ff.create_annotated_heatmap(
+    corrArrayFig = createAnnotatedHeatmap(
         z=df_mask.to_numpy(),
         x=df_mask.columns.tolist(),
         y=df_mask.columns.tolist(),
@@ -3056,7 +3072,7 @@ def createParamsCorrArrayFig(matrix,
                       columns=np.concatenate((paramsNames, ['bias vector'])))
     upTriMask = np.logical_not(np.tril(np.ones_like(roundedCosAnglesMatrix, dtype=bool)))
     df_mask = df.mask(upTriMask)
-    paramsCorrArrayFig = ff.create_annotated_heatmap(
+    paramsCorrArrayFig = createAnnotatedHeatmap(
         z=df_mask.to_numpy(),
         x=df_mask.columns.tolist(),
         y=df_mask.columns.tolist(),
@@ -3189,7 +3205,7 @@ def createDpMin2PtFig(normlzdSensMatrixPoly, defaultBiasesCol,
     #upTriMask = np.logical_not( np.tril(np.ones_like(roundedDpMin2PtMatrix, dtype=bool)) )
     upTriMask = np.triu(np.ones_like(roundedDpMin2PtMatrix, dtype=bool))
     df_mask = df.mask(upTriMask)
-    dpMin2PtFig = ff.create_annotated_heatmap(
+    dpMin2PtFig = createAnnotatedHeatmap(
         z=df_mask.to_numpy(),
         x=df_mask.columns.tolist(),
         y=df_mask.columns.tolist(),

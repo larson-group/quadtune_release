@@ -110,10 +110,9 @@ The ensemble members are clones of it that reuse its executable.
 6. **Run QuadTune**, in a Jupyter notebook or from the command line.
 
    *JupyterHub (Open OnDemand):* open `quadtune_ensemble.ipynb` with the
-   standard **NPL 2026b** kernel (2025b also works), set the path to
-   `experiment.yaml`, and run the cells. NPL has everything QuadTune needs except
-   plotly and dash; the first cell then loads them from a shared add-on folder
-   (`/glade/work/stepheba/quadtune_addons`, interim until NPL includes them).
+   standard **NPL 2026b** kernel, which has everything QuadTune needs (older
+   NPL kernels lack plotly and dash), set the experiment folder, and run the
+   cells.
    The plots appear in the notebook through the Jupyter server's proxy (the last
    cell gives a link to open them in a separate browser tab).
 
