@@ -17,8 +17,11 @@ The `tune:` section of experiment.yaml (every key optional):
       extra_metrics: [TMQ]           # also shown in the plots but not tuned
       params: [clubb_c8, ...]        # subset of the ensemble's params (default all)
       map_metric: SWCF               # metric drawn in the map plots (default the first)
-      regularization: 0.0            # QuadTune reglrCoef
-      penalty: {SWCF: 0.0}           # QuadTune penaltyCoef per metric (default 0)
+      regularization: 0.0            # QuadTune reglrCoef: price of moving params from defaults
+      penalty: [0.0, 0.0, 0.0]       # QuadTune penaltyCoef, one per tuned metric (default 0):
+                                     # pushes those metrics' global-mean bias toward zero
+      obs_offset: [0.0, 0.0, 0.0]    # one per tuned metric, in its units (default 0): tune
+                                     # toward observations + offset
       weighted_regions: {'5_14': 2.0}   # extra weight for some boxes
       param_bounds: {clubb_c8: [4.0, 5.0]}  # limit the tuned values of some params
       plots: {threeDotFig: false}    # switch individual QuadTune plots on/off
@@ -86,6 +89,7 @@ def tune_settings(exp, overrides=None):
     t = dict(exp.c.get('tune') or {})
     t.update(overrides or {})
     known = {'metrics', 'extra_metrics', 'params', 'map_metric', 'regularization', 'penalty',
+             'obs_offset',
              'weighted_regions', 'param_bounds', 'plots', 'port', 'self_test'}
     unknown = set(t) - known
     if unknown:
@@ -117,10 +121,8 @@ def tune_settings(exp, overrides=None):
             raise TuneError(f"tune: param {p} is not in the ensemble ({', '.join(exp.params)})")
     if len(params) < 2:
         raise TuneError("tune: QuadTune needs at least 2 params")
-    penalty = dict(t.get('penalty') or {})
-    for k in penalty:
-        if k not in allm:
-            raise TuneError(f"tune: penalty given for {k}, which is not tuned or shown")
+    penalty = _per_metric(t.get('penalty'), metrics, extra, 'penalty')
+    offset = _per_metric(t.get('obs_offset'), metrics, extra, 'obs_offset')
     bounds = {k: [float(x) for x in v] for k, v in (t.get('param_bounds') or {}).items()}
     for k, v in bounds.items():
         if k not in params or len(v) != 2 or v[0] >= v[1]:
@@ -141,9 +143,29 @@ def tune_settings(exp, overrides=None):
             raise TuneError(f"tune: weighted_regions: {k} is not a box name like '5_14'")
     return dict(metrics=metrics, extra_metrics=extra, params=params, map_metric=map_metric,
                 regularization=float(t.get('regularization', 0.0)),
-                penalty=[float(penalty.get(m, 0.0)) for m in allm],
+                penalty=penalty, obs_offset=offset,
                 weighted_regions=wr, param_bounds=bounds, plots=plots,
                 port=int(t.get('port', 8010)), self_test=bool(t.get('self_test', False)))
+
+
+def _per_metric(value, metrics, extra, what):
+    """One number per tuned metric (a list in the order of metrics, or {metric: number}),
+    padded with zeros for the extra metrics, which QuadTune gives (almost) no weight."""
+    if value is None:
+        vals = [0.0] * len(metrics)
+    elif isinstance(value, dict):
+        for k in value:
+            if k not in metrics:
+                raise TuneError(f"tune: {what} given for {k}, which is not a tuned metric "
+                                f"(tuned: {', '.join(metrics)})")
+        vals = [float(value.get(m, 0.0)) for m in metrics]
+    else:
+        vals = [float(x) for x in (value if isinstance(value, (list, tuple)) else [value])]
+        if len(vals) != len(metrics):
+            raise TuneError(f"tune: {what} has {len(vals)} value(s), but {len(metrics)} metrics "
+                            f"are tuned ({', '.join(metrics)}): give one value per tuned "
+                            f"metric, in the same order")
+    return vals + [0.0] * len(extra)
 
 
 def param_scale(value):
@@ -205,6 +227,7 @@ OBS_FILE = {obs!r}
 PARAMS_NAMES_SCALES_AND_SUFFIXES = {params}
 REGULARIZATION = {reglr!r}
 PENALTY = {penalty!r}               # one per metric, tuned then extra
+OBS_OFFSET = {offset!r}            # one per metric, tuned then extra
 WEIGHTED_REGIONS = {wr!r}
 PARAM_BOUNDS = {bounds!r}
 PLOTS = {plots}
@@ -240,8 +263,8 @@ def config_core():
     doWeightRegions = bool(WEIGHTED_REGIONS)
     weightedRegionsDict = dict(WEIGHTED_REGIONS)
 
-    doObsOffset = False
-    obsOffset = np.zeros(len(varPrefixes))
+    doObsOffset = any(x != 0 for x in OBS_OFFSET)
+    obsOffset = np.array(OBS_OFFSET, dtype=float)
     obsOffsetCol = (obsOffset[:, np.newaxis] * np.ones((1, numBoxesInMap.astype(int)))).reshape(-1, 1)
 
     folder_name = REGIONAL_PREFIX
@@ -333,7 +356,7 @@ def write_config(exp, rewrite=False, quiet=False, overrides=None):
         dflt_suffix=exp.regional_suffix('dflt'),
         obs=exp.obs_file(),
         params='[\n' + ''.join(f"    {x!r},\n" for x in params) + ']',
-        reglr=s['regularization'], penalty=s['penalty'], wr=s['weighted_regions'],
+        reglr=s['regularization'], penalty=s['penalty'], offset=s['obs_offset'], wr=s['weighted_regions'],
         bounds=s['param_bounds'], plots=pprint.pformat(s['plots'], sort_dicts=False),
         map_metric=s['map_metric'], self_test=s['self_test'], marker=MARKER,
         highlighted=[b for b in HIGHLIGHTED_BOXES

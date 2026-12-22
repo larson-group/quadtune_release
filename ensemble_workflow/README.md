@@ -131,10 +131,13 @@ The ensemble members are clones of it that reuse its executable.
          metrics: [SWCF, LWCF, PRECT]   # tuned toward observations (default these)
          extra_metrics: [TMQ]           # shown, not tuned
          params: [clubb_c8, cldfrc_dp1, micro_mg_dcs]   # default: all
-         regularization: 0.0
+         regularization: 0.0            # price of moving params from their defaults
+         penalty: [0.0, 0.0, 0.0]       # one per tuned metric: push its global-mean bias to 0
+         obs_offset: [0.0, 0.0, 0.0]    # one per tuned metric: tune toward obs + offset
          param_bounds: {clubb_c8: [4.0, 5.0]}
 
-   (all keys are listed at the top of `qt_tune.py`). This writes an ordinary
+   (all keys are listed at the top of `qt_tune.py`; the notebook's step C1
+   explains regularization, penalty and obs_offset, with examples). This writes an ordinary
    QuadTune config file, `mytune/tune/quadtune_config.py`, and runs QuadTune
    with it. To change something the `tune:` section doesn't cover, edit that
    file and delete its "Regenerated ..." line so that it is kept.
