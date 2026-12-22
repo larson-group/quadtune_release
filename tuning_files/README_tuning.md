@@ -3,8 +3,8 @@
 This folder contains scripts that, given regional files as input,
 optimize parameter values and create diagnostic plots. 
 The scripts have been tested using Python 3.12.
-The regional files must be created beforehand by running the scripts
-in folder `create_regional_files`.
+The regional files must be created beforehand, e.g. with the scripts
+in folder `ensemble_workflow`.
 
 ## Getting started
 
